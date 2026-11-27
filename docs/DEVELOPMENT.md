@@ -5,9 +5,10 @@ Sill, see the [Support](https://getsill.app/support) page on
 [getsill.app](https://getsill.app).
 
 Until 2026-09-25 this was the README, so where a plan in `docs/` mentions "the
-README", it means a section here. `CLAUDE.md` has the rest: the layout, the
-decisions already made and every test hook; `docs/steps/` has what each piece of
-work did, a file each.
+README", it means a section here. `CLAUDE.md` has the rules for all work and the
+decisions already made, `docs/LAYOUT.md` the layout, `docs/BUILD-AND-RUN.md`
+every test hook, `docs/COMPATIBILITY.md` the compatibility floor, and
+`docs/steps/` what each piece of work did, a file each.
 
 ## Overview
 
@@ -29,7 +30,7 @@ Pipeline: `SCStream (420f) → VTCompressionSession (HEVC, real time, no B-frame
   disk image's background and the App Store screenshots (see its README).
   `docs/`: the brief and the plans.
 
-`CLAUDE.md`, Layout, goes through the code file by file.
+`docs/LAYOUT.md` goes through the code file by file.
 
 ## Build and run
 
@@ -479,7 +480,8 @@ come the device's own: This iPad (or iPhone), with Larger Picture on an iPhone
 (below; off unless turned on), Reverse Scrolling (below; off unless turned on),
 Hold to Show Window Controls (below, Holding a window's thumbnail; 0.5 s unless
 changed) and Three-Finger Gestures (below, Trackpad gestures; on unless turned
-off), none of them ever sent to the Mac, and last Take the Tour.
+off), then on an iPhone a Keys group with Arrow Keys (below; off unless turned
+on), none of them ever sent to the Mac, and last Take the Tour.
 
 On the iPhone Duo (docs/iphone-duo-plan.md) the layout follows the hinge,
 which iOS 27.1 reports with the fold's place. Open, Sill is on the inner
@@ -487,10 +489,12 @@ display (951×669 sideways, 669×951 upright); while streaming the status bar
 hides in every pose, so the picture has the top upright and the full width
 sideways; every other screen keeps it. Half folded sideways, the
 book pose, the picture runs across the fold, but nothing you touch sits on
-it: the thumbnails end short of it, the bar's buttons begin past it, and
-the Settings panel, the tour's cards, the window lights, the link's line and
+it: the thumbnails end short of it, the bar's buttons begin past it,
+Settings has a column on each page (the Mac's under its name, this device's
+under Done), and the tour's cards, the window lights, the link's line and
 the connect screen stay on one side. Half folded upright, the laptop pose, the picture is above the fold and the bar, the keys
-and the trackpad below it, and the connect screen's list scrolls above the
+and the trackpad below it, Settings has the Mac's part above it and this
+device's below, and the connect screen's list scrolls above the
 fold; with the software keyboard up there, the key row alone sits between the
 fold and the keyboard (its Keyboard cap takes the keyboard down) and the bar
 comes back with the keyboard down (issue #215); under a keyboard too tall for
@@ -505,11 +509,32 @@ a fixed 16:10 pane at the top: a 16:9 window gets black bars above and below
 it, and nothing under it moves. Under it come Apps, Aa, Keyboard, Desktop and
 Settings, as wide as the row; the window thumbnails; esc, tab, ctrl, opt, cmd
 and shift; and the trackpad in the rest. The Keyboard button stays above the
-software keyboard, so it always takes it down. There are no arrow keys or
-Spotlight key there: Spotlight is cmd, then space on the keyboard. The
-trackpad counts a stroke down it as far as the same stroke across a 16:10
+software keyboard, so it always takes it down. There is no Spotlight key there:
+Spotlight is cmd, then space on the keyboard. Nor, unless Arrow Keys is on
+(Settings › This iPhone › Keys, off unless turned on; issue #287, PR #315,
+`PhoneKeyRow`), are there arrow keys: with it on, ← ↓ ↑ → follow shift and the
+row scrolls sideways, as the thumbnails do, every cap at least 44 pt wide (six
+whole and over half of ← at rest, five and over half of shift at Display Zoom's
+320 pt, where the six alone are 42 pt), the cut cap fading at the edge; a swipe
+brings the arrows in beside shift, and held they repeat on the Mac as an iPad's
+do. VoiceOver's action on every cap, Show the arrow keys (Show the modifier keys
+at the end), scrolls the row there and back. The row's height is the same, so
+nothing else moves. The trackpad counts a stroke down it as far as the same stroke across a 16:10
 picture, however tall it is. On its side, and on an iPad (a narrow window
 included), everything is as it was.
+
+The key row stays above the software keyboard too, whatever its height
+(`PhoneKeyboardLift`, from the keyboard's real top as UIKit reports it): a
+keyboard that would come within 10 pt of it (a third-party keyboard with a bar
+of its own, an input method's candidates, an iPhone SE's own, any keyboard on
+the iPhone Duo's cover) lifts row 1, the thumbnails and the key row together
+until it is 10 pt clear, and while it is up the picture's frame keeps its shape
+in the room left above them; the Mac's window is not resized. Apple's keyboard
+moves nothing on the other iPhones. With Larger Picture the room stays the
+estimate's below, and the same lift applies over a taller keyboard. Hide
+Thumbnails While Typing (Settings › This iPhone, off by default) tucks the
+thumbnails and the Menus button away whenever the keyboard is up, so the key
+row sits under the buttons and more of the trackpad shows above the keyboard.
 
 Larger Picture (Settings › This iPhone, off by default; issue #58,
 docs/larger-picture-plan.md) gives a phone held upright more picture while a
@@ -537,7 +562,8 @@ than today's picture and row 1's six buttons would be under 44 pt
 (`PhonePortraitLayout.largerPictureGains`). The Apps drawer opens above row 1,
 over the picture's room, so neither keyboard covers it, the Mac's or the one
 its search field brings. A change of the switch, or of what streams, shows when
-the Settings panel closes, so the panel never moves under the finger.
+Settings closes, so nothing under it changes while it is open (no new viewport
+goes to the Mac meanwhile).
 
 The first time a Mac's picture shows on a device, and nothing is touched, sent,
 used (by any means, VoiceOver's double tap included) or opened in the second
@@ -641,7 +667,14 @@ streamed window's app (every window of it: macOS captures sound per app), or
 every app but Sill for the Desktop. The Mac keeps playing it too. It comes
 from a second, audio-only ScreenCaptureKit stream, so rotating, Aa, a quality
 change or the encoder's fallback never interrupt it, and it needs no
-permission beyond Screen Recording. AAC-ELD at 128 kbps, 10 ms packets, as
+permission beyond Screen Recording. A window staged on Sill's virtual display
+has its app's sound taken on that display (issue #365), so when that display
+is made again (a frame rate change, a larger window) the sound starts again on
+the new one, a short break. A capture that fails or ends by itself is tried
+again by itself, 10 s after its start and then less often while it keeps
+failing (20, 40, 80, then every 160 s), each try logged as "Audio: trying
+Safari's sound again."; a pick, a rotation or Send Audio off and on tries at
+once, once 10 s have passed. AAC-ELD at 128 kbps, 10 ms packets, as
 kind 43 on the session's own connection, only to a device whose hello lists
 the codec (a device from before 2026-09-27 is sent none); away from home the
 sound's bytes count in remote pacing's backlog, which drops frames and never
@@ -943,11 +976,35 @@ own long press is (it was a fixed 1.5 s). It is the device's own
 with every Sill for Mac. Every bar's thumbnails (sideways, an iPad's window bar
 upright, a phone's row 2) take a change at once, the drag's start with it; the
 drag's own rules (12 pt before the hold is a scroll of the strip, 8 pt after
-it lifts the thumbnail) and the picture's long press (a right click, 0.45 s)
-do not change. VoiceOver reads the row as "Hold to show window controls, 0.5
+it lifts the thumbnail) and the picture's long press (a right click, or with
+Hold, Then Drag on a right click or a drag, 0.45 s) do not change. VoiceOver reads the row as "Hold to show window controls, 0.5
 seconds", adjustable: a swipe up or down is a tenth.
 `iOSClient/ThumbnailHold.swift` is the rule, checked in
 `Tests/checks/thumbnail-hold`.
+
+## Holding on the picture
+
+A finger held on the picture for 0.45 s is the Mac's right button or its left
+while Hold, Then Drag is on, as it is unless turned off, in the Settings panel's
+This iPad group (This iPhone on a phone; issue #178, PR #292 by addhumal).
+Lifted where it was pressed (within 8 pt), it right-clicks there, at the lift;
+moved on past 8 pt, it presses the left button where it was pressed and drags to
+where it lifts, so a window, a slider or a selection moves under the finger. A
+tap still clicks and a finger that moves before the hold still scrolls; a
+three-finger stroke or a cancel mid-drag lets the button up and clicks nothing.
+With the switch off, the hold right-clicks there at once, as before #292, and
+the finger's moves and lift send nothing. The switch is on unless turned off
+(`Sill.holdThenDrag`, `TouchHold.defaultOn`): Noah's decision of 2026-11-20,
+once he had tried it ("hold and drag works as expect it, make it on by
+default"), over the rule that new behaviour is off unless turned on, so an
+update from 0.6 moves the right click from the hold to the lift until the switch
+is turned off. It is the device's own, never sent to the Mac, read as each hold
+begins, and the tour's picture card says the drag while it is on. No wire
+change: the drag is the left button's down, moves and up, as the Pencil's, which
+every Sill for Mac takes. `iOSClient/TouchHold.swift` is the rule, the switch
+with it, checked in `Tests/checks/touch-hold`; `RIG_ONLY=hold
+Tests/touchrig/run.sh NAME` drives the real overlay with synthesized touches
+(`RIG_HOLD=off`, the switch off: the right click at the hold, as before).
 
 ## Pinch zoom
 
@@ -955,7 +1012,7 @@ Two fingers on the picture zoom it as a photo zooms in Photos (issue #65): sprea
 them and the picture grows about the point between them, up to 5×, and moves
 with them, the point under the fingers staying under them. On a zoomed picture
 any two fingers move it and pinch it, and one finger is still the Mac's (a tap
-clicks, a hold right-clicks, a drag scrolls), landing on what shows under it, as
+clicks, a hold right-clicks or, with Hold, Then Drag on, drags, a drag scrolls), landing on what shows under it, as
 the Pencil, a hover and the iPad's own pointer do. On the whole picture two
 fingers scroll the Mac as before, unless they pinch first (their spacing changes
 12 pt, and more than the point between them moves). A slight pinch out leaves
@@ -1552,6 +1609,49 @@ switch its user to test it, and never post a notification by those names: other
 apps listen to them. The iOS harness's `-SillMacLocked 1|2|unlocking` draws the
 mock Mac locked, switched, or just unlocked.
 
+## Lock this Mac when the last device leaves
+
+Settings › Devices' Lock this Mac when the last device leaves (off by default; `lockAfterSession` in
+`me.saffer.sill.mac`; docs/privacy-mode-plan.md, part 1, issues #283 and #275) is for a Mac you unlock from afar:
+30 seconds after the last session of any kind ends, unless one comes back, Sill locks the Mac (login.framework's
+`SACLockScreenImmediate`, the call macOS's own Lock Screen makes) and puts its display to sleep (`pmset
+displaysleepnow`). A paired device unlocks it again by typing the password at the lock screen (A locked Mac, above).
+Two switches show under it while it is on: Turn off its display too (`lockSleepsDisplay`, on by default; off, the lock
+screen stays lit until macOS turns the display off) and Only after a device away from home (`lockOnlyAfterAway`, off
+by default; on, a visit whose sessions were all at home, such as an iPad beside the Mac, never locks it: a session away
+from home, through a VPN, over the internet or through a relay on the Mac, has to be among the visit's, and a device
+back within a wait goes on with the same visit).
+What counts: every registered session, of either door, paired or not, and one cut off as it leaves; never a
+connection that only pairs, one the device gate refuses or one an update's hold sends away. A device's move to
+another route never reaches zero sessions, and a reconnect within the 30 s ends the wait ("Privacy: a device
+connected again within 30 s; this Mac won’t be locked."). At the wait's end nothing is locked when the Mac is locked
+already, another user (or the login window) is on its screen, or it has no display a lock screen could take a
+password at (#298: Sill's own displays and macOS's stand-in for a Mac with no screen don't count; the switch's
+warning says so). The lock is confirmed by SessionLock's reading (A locked Mac, above) within 3 seconds; when macOS
+has no such call, or the Mac still reads unlocked, the log says so, Settings shows "Sill couldn’t lock this Mac the
+last time: …", and the display sleeps instead, whatever Turn off its display too says (which locks a Mac that asks for
+its password at once after display sleep). A quit, a logout or an update's restart never locks; a crash or a force
+quit leaves nothing behind that locks later. The switches apply at once (turning the first off ends a wait under way,
+and so does turning on Only after a device away from home for a visit with none away), no device can change them, and
+while a wait runs Sill.app holds App Nap off so the wait keeps its time. Sill.log says each step with "Privacy:".
+
+Only Sill.app itself ever locks a Mac or puts its display to sleep (`PrivacyPolicy.locksForReal`: Sill.app's own
+executable, not `--synthetic`). The CLI, the bare `SillMenuBar` binary and every test host make the dry run, whatever
+the switch says: "Privacy (dry run): would lock this Mac now; nothing is locked." and its start line says so. The bare
+app takes `-SillSetAfter '<s> lockAfterSession=1'` (and `lockSleepsDisplay=0|1`, `lockOnlyAfterAway=0|1`), which it
+saves in its own domain like any change (`defaults delete SillMenuBar lockAfterSession` puts it back), and draws the
+switches' states in `-SillRenderPreviews` (`pane-devices-lock*`). Try the real lock only in Sill.app, as the step
+file's list for Noah says, never on a Mac someone else is using.
+
+Headless, on test hosts only (`--synthetic`): `SillHost --synthetic --lock-after-session[=away][,nosleep]` is the dry
+run (`away`: only after a device away from home; `nosleep`: its display left on); without `--synthetic` the CLI
+ignores the flag with one line. TEST ONLY: `SILL_TEST_PRIVACY_GRACE=<s>` (the wait, 0.5 to 600 s),
+`SILL_TEST_PRIVACY_DISPLAYS=<n>` (the displays a password could be typed at) and `SILL_TEST_PRIVACY_NO_SYMBOL=1` (the
+call answers as on a macOS without it); the lock's confirmation is `SILL_TEST_LOCKED_FILE`'s (`echo 1 > $F` once the
+host says it would lock). `Scripts/privacy-check/live.py OUT` runs every case (`all`, or `wait back move locked
+offconsole nodisplay nosymbol quit crash pairing gate off nosleep away`), each host under a minute; `away` pairs a test
+client at `--remote`'s door by its link, a session from this Mac there being a relay on it, away from home.
+
 ## Direct Wireless Connection
 
 Direct Wireless Connection (Settings › General, and the status menu) lets an
@@ -1825,9 +1925,9 @@ Mac's row has Forget in its menu (touch and hold).
 
 ## Test tools
 
-None of these needs a device. `CLAUDE.md`, Build and run, has the complete
-list, with the test-only environment variables and the recipes for headless
-tests of Direct Wireless Connection and remote access.
+None of these needs a device. `docs/BUILD-AND-RUN.md` has the complete list,
+with the test-only environment variables and the recipes for headless tests of
+Direct Wireless Connection and remote access.
 
 ### The pure checks
 
@@ -2136,8 +2236,20 @@ simulator:
 - `-SillLive 1`: a real client inside that frame. Otherwise the Mac is a mock,
   and `-SillActive none|desktop|<windowID>` picks what it streams.
 - `-SillDrawer 1`, `-SillSettings 1` (with `-SillSettingsCase …` for the
-  settings of the mock Mac) and `-SillConnectCase …`: the drawer, the Settings
-  panel or the connect screen in a given state.
+  settings of the mock Mac) and `-SillConnectCase …`: the drawer, Settings or
+  the connect screen in a given state. Settings is a whole-screen pane
+  (docs/settings-pane-plan.md): the console's `settings: …` line says how it
+  sits on the screen ("two columns 423.5 pt wide, the Mac's at 16, this
+  device's at 511.5, their scroll views 0–455.5 and 495.5–951, the fold
+  455.5–495.5 between (951×669, 34 pt kept at the bottom)" in the book pose;
+  "one column 600 pt wide at 266.5, its scroll view 0–1133 (…)" on an iPad
+  mini on its side; the last the home indicator's room it was given), and
+  `-SillSettingsEnd 1` starts each of its parts at its end. Large type and
+  right to left need no flag of Sill's: the system's own launch arguments,
+  `-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXL`
+  and `-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`, set them
+  for one run (`Scripts/harness-photos/settings-pane-duo.cases` and
+  `settings-pane-ipad.cases` photograph the pane with them).
 - `-SillConnectCase tiles`: the connect screen's tiles (six, in Home, Work and
   Other: the Mac mini twice, its Wired row taken for it by its name and its
   Remote row, with its one picture; two more saved Macs with a picture each;
@@ -2254,6 +2366,11 @@ simulator:
   Chinese (Pinyin) keyboard beside English. A switch behaves differently
   before and after the keyboard is first put away (iOS reports it only
   before): test both.
+- Arrow Keys: `-Sill.arrowKeys 1` turns an iPhone's switch on for one run (in
+  the normal app too), so the key row upright scrolls with the arrows after
+  shift; `-SillKeyScroll end` starts it scrolled to them, and `-SillSettings 1
+  -SillSettingsScroll keys` shows the switch in its Keys group. The pure rule,
+  `PhoneKeyRow`, is checked by `Tests/checks/phone-key-row`.
 - Larger Picture: `-Sill.largerPicture 1` turns the device's switch on for
   one run (in the normal app too); it acts while a window streams, which the
   mock does unless `-SillActive desktop` (or `none`) says otherwise, and the
@@ -2311,7 +2428,7 @@ simulator:
   registered under that type are rows), `-SillHomeDoor paired|open|plain`
   (what a `-SillConnect` address counts as), `-SillCableTest 1` (this
   device's path counts as the cable) and the connect screen's `home…` cases;
-  `CLAUDE.md`, Build and run, has them all.
+  `docs/BUILD-AND-RUN.md` has them all.
 - `-Sill.trackpadGestures 0` turns the device's Three-Finger Gestures off for
   one run, `-SillSettingsScroll gestures` opens the Settings panel at that
   group, and `-SillVoiceOver 1` shows it as with VoiceOver on. Under `-SillLive 1`, `-SillInputScript '3 gesture swipeUp'` sends a
@@ -2341,6 +2458,14 @@ simulator:
   this one keeps 0.3), and `-SillSettingsScroll hold` opens the Settings panel
   at its stepper. The console says `thumbnails: hold 0.3 s` when a bar's
   thumbnails first read the length and at each change.
+- `-Sill.holdThenDrag 0` turns the device's Hold, Then Drag off for one run
+  (in the normal app too; PR #292; on unless turned off since 2026-11-20, and
+  `-Sill.holdThenDrag 1` turns it on), `-SillSettingsScroll holddrag` opens the
+  Settings panel at its switch, and with `-SillTourState fresh -SillTour touch`
+  the tour's picture card shows the drag in the hold's row, or with the switch
+  off the right click alone. The hold itself is a finger's, which no launch
+  argument makes: the touch rig's `RIG_ONLY=hold` (with `RIG_HOLD=off`, the
+  switch off) drives the real overlay instead.
 - `-SillMacMenu code|blender|long|stale|noaccess|none|slow|timeout|refuse`: the
   mock Mac's menus. `-SillMenusOpen 1` opens the Menus pull-down after launch,
   `-SillMenusOpen 'File/Open Recent'` opens it on that menu, and
@@ -2375,8 +2500,8 @@ simulator:
   Mac on the network a second into a remote session, at a home door that
   speaks TLS, so the move home runs against a synthetic host with `--remote
   --pairing` (dialed pinned to the saved Mac's key, never plain), and
-  `-SillDialSaved remotely` dials it as Connect Remotely does. `CLAUDE.md`,
-  Build and run, has the host side (`SILL_TEST_REMOTE_ORIGIN`,
+  `-SillDialSaved remotely` dials it as Connect Remotely does.
+  `docs/BUILD-AND-RUN.md` has the host side (`SILL_TEST_REMOTE_ORIGIN`,
   `SILL_TEST_PATTERN=noise`).
 
 ### The touch rig
@@ -2802,9 +2927,9 @@ only if it has none; `asc.swift whats-new` always replaces.
 127.0.0.1 (throwaway keys, every run sandboxed to loopback).
 `Scripts/nightly-notes.sh` writes both apps' words from the pull requests
 merged since the last release tag. A nightly says the version main says, the
-version of main's next release (0.6.2 since App Review approved 0.6.1 on 2026-11-12; 0.6.1
-from 0.6.0's approval until then; 0.6.0 from 2026-10-31, 0.5.5 the pre-release number before), with the commit
-count as its build, as in "Sill nightly 0.6.2 (1530)"; the update check never offers a nightly (Update Now
+version of main's next release (0.6.3 since App Review approved 0.6.2, on the App Store since 2026-11-17; 0.6.2
+from 0.6.1's approval on 2026-11-12 until then; 0.6.1 from 0.6.0's approval until then; 0.6.0 from 2026-10-31, 0.5.5 the pre-release number before), with the commit
+count as its build, as in "Sill nightly 0.6.3 (1614)"; the update check never offers a nightly (Update Now
 does, with Use nightly builds on: above), and offers one nothing until a release newer than its version exists. A nightly reads the
 release's data-protection keychain items, so a device paired with one stays
 paired with the other. `swift Scripts/asc.swift groups --key-file … --key-id …
