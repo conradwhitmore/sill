@@ -141,6 +141,25 @@ final class StreamClient {
         try await tick()
         precondition(official.active == .window(window.id) && official.shortcutBundleID == nil)
         precondition(official.shortcutID == nil && official.actions == ["unlock", "select", "select"])
+        var main = window
+        main.bundleID = "com.openai.codex"
+        var panel = main
+        panel.id = 2019
+        panel.title = "Computer Use Controls"
+        panel.isSystemDialog = true
+        var overlay = panel
+        overlay.id = 2020
+        overlay.title = "Computer Use"
+        official.windows = [panel, overlay, main]
+        official.active = .window(panel.id)
+        official.beginAppShortcut(link)
+        try await tick(); try await tick()
+        precondition(official.shortcutID == nil && official.active == .window(main.id))
+        precondition(official.windows.filter(\.allowsAutomaticAppSelection) == [main])
+        var sameTitle = panel
+        sameTitle.isSystemDialog = false
+        precondition(sameTitle.allowsAutomaticAppSelection)
+        print("ChatGPT window retained with both Computer Use panels present.")
         print("Official controller routing, unlock, default desktop and warm window reuse passed.")
         print("App shortcut URL, discovery, trust, unlock, launch, window selection, reuse and cancellation passed.")
     }

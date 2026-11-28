@@ -19,6 +19,9 @@ import StreamProtocol
 @MainActor
 final class WindowCatalog {
     private(set) var windows: [SCWindow] = []
+    private let windowSizer = WindowSizer()
+    private var systemDialogByID: [CGWindowID: Bool] = [:]
+    private typealias Entry = (window: SCWindow, info: WindowInfo)
     private(set) var infos: [WindowInfo] = []
     private(set) var display: SCDisplay?
     private(set) var installedApps: [AppInfo] = []
@@ -236,7 +239,8 @@ final class WindowCatalog {
     func resolveWindow(id: UInt32) async -> SCWindow? {
         if let w = window(id: id) { return w }
         guard let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) else { return nil }
-        return all.windows.first { $0.windowID == id && !Self.isOwn($0) }
+        guard let w = all.windows.first(where: { $0.windowID == id }) else { return nil }
+        return shareableEntry(w)?.window
     }
 
     /// `ownApplication`, else one look at every window (on screen or not) for this process. The
@@ -338,6 +342,28 @@ final class WindowCatalog {
 
     // MARK: Windows
 
+    /// Computer Use surfaces belong to ChatGPT's process, but are internal system dialogs.
+    /// Apply the same rule to catalog entries and lookups of off-screen windows by ID.
+    private func shareableEntry(_ w: SCWindow) -> Entry? {
+        guard !Self.isOwn(w) else { return nil }
+        var info = WindowInfo(id: w.windowID, title: w.title ?? "",
+                              appName: w.owningApplication?.applicationName ?? "",
+                              bundleID: w.owningApplication?.bundleIdentifier ?? "",
+                              width: Int(w.frame.width), height: Int(w.frame.height))
+        if info.hasComputerUsePanelTitle {
+            if systemDialogByID[w.windowID] == nil, let element = windowSizer.element(for: w) {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success,
+                   let role = value as? String {
+                    systemDialogByID[w.windowID] = role == kAXSystemDialogSubrole
+                }
+            }
+            info.isSystemDialog = systemDialogByID[w.windowID]
+            guard info.allowsAutomaticAppSelection else { return nil }
+        }
+        return (w, info)
+    }
+
     func refreshWindows() async {
         refreshSeq += 1
         let seq = refreshSeq
@@ -346,20 +372,23 @@ final class WindowCatalog {
         // An app's own windows only (CatalogWindows): no widgets, wallpaper or backstop, nothing of
         // Sill's, and no helper's window (LayerProbeParent, macOS's own interface, a tool's overlay).
         let plain = content.windows.map(Self.plain)
-        var visible = zip(content.windows, plain).filter { CatalogWindows.lists($1, ownPID: Self.ownPID) }.map(\.0)
-        let currentTabs = visible.map(Self.tab)
+        var visible = zip(content.windows, plain).compactMap { w, description -> Entry? in
+            guard CatalogWindows.lists(description, ownPID: Self.ownPID) else { return nil }
+            return shareableEntry(w)
+        }
+        let currentTabs = visible.map { Self.tab($0.window) }
         let onScreen = Set(currentTabs.map(\.id))
         let swaps = CatalogWindows.tabSwaps(from: lastTabs, to: currentTabs)
         // The staged window, if the on-screen list dropped it without another tab of its window taking its
         // place, in this look or one the coordinator has not followed yet (#366): one extra
         // SCShareableContent call per poll, and only then. Fetched before the sequence check so its await
         // cannot let an older refresh overwrite a newer one.
-        var pinned: SCWindow? = nil
+        var pinned: Entry? = nil
         if let id = stagedWindowID,
            CatalogWindows.mergedSwaps(existing: tabSwaps, next: swaps, onScreen: onScreen, streaming: activeWindowID)[id] == nil,
            !content.windows.contains(where: { $0.windowID == id }),
            let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) {
-            pinned = all.windows.first { $0.windowID == id && !Self.isOwn($0) }
+            pinned = all.windows.first { $0.windowID == id }.flatMap(shareableEntry)
             if pinned != nil { print("Catalog: the staged window \(id) is not in the on-screen list; pinned it from the full list.") }
         }
         guard seq > appliedSeq else { return }      // a newer refresh already landed; don't go backwards
@@ -371,24 +400,20 @@ final class WindowCatalog {
         // Merged again after the await above: the coordinator may have followed one meanwhile.
         tabSwaps = CatalogWindows.mergedSwaps(existing: tabSwaps, next: swaps, onScreen: onScreen, streaming: activeWindowID)
         for line in CatalogWindows.leftOutLines(plain, ownPID: Self.ownPID, named: &leftOutNamed) { print(line) }
-        if let pinned, !visible.contains(where: { $0.windowID == pinned.windowID }) { visible.append(pinned) }
-        lastTabs = visible.map(Self.tab)
+        if let pinned { visible.append(pinned) } // absent from content.windows above
+        let liveIDs = Set(content.windows.map(\.windowID)).union(visible.map { $0.info.id })
+        systemDialogByID = systemDialogByID.filter { liveIDs.contains($0.key) }
+        lastTabs = visible.map { Self.tab($0.window) }
         // The system's order is not front-to-back and shuffles between polls. The brief wants a
         // fixed order in the bar, so keep first-seen order (a native tab taking its previous tab's
         // slot, #366) and append newcomers.
-        let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.windowID, $0) })
-        seenOrder = CatalogWindows.orderedIDs(seenOrder: seenOrder, currentIDs: visible.map(\.windowID), swaps: swaps)
+        let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.info.id, $0) })
+        seenOrder = CatalogWindows.orderedIDs(seenOrder: seenOrder, currentIDs: visible.map { $0.info.id }, swaps: swaps)
         let ordered = seenOrder.compactMap { byID[$0] }
-        let newInfos = ordered.map { w in
-            WindowInfo(id: w.windowID,
-                       title: w.title ?? "",
-                       appName: w.owningApplication?.applicationName ?? "",
-                       bundleID: w.owningApplication?.bundleIdentifier ?? "",
-                       width: Int(w.frame.width), height: Int(w.frame.height))
-        }
-        windows = ordered
-        Stats.shared.windowCount = ordered.count
-        for w in ordered { announceIconIfNeeded(for: w.owningApplication) }
+        let newInfos = ordered.map(\.info)
+        windows = ordered.map(\.window)
+        Stats.shared.windowCount = windows.count
+        for w in windows { announceIconIfNeeded(for: w.owningApplication) }
         if newInfos != infos {
             infos = newInfos
             onWindowsChanged?(newInfos)

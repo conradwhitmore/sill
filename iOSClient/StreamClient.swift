@@ -4585,7 +4585,7 @@ final class StreamClient: ObservableObject {
                     // A document, settings window or other top-level window opened by this
                     // app follows the action that opened it. A closed window returns to a sibling.
                     if self.shortcutID == nil, let target = self.shortcutBundleID, why == nil {
-                        let siblings = list.windows.filter { $0.bundleID == target }
+                        let siblings = list.windows.filter { $0.bundleID == target && $0.allowsAutomaticAppSelection }
                         let oldIDs = Set(previousWindows.map(\.id))
                         let added = siblings.first { !oldIDs.contains($0.id) }
                         let next = added ?? (list.active == .none && previous != .none ? siblings.first : nil)

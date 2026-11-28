@@ -1923,7 +1923,7 @@ package final class StreamCoordinator {
     // MARK: Source switching
 
     private func preferredShortcutWindow(for bundleID: String) -> UInt32? {
-        let candidates = catalog.infos.filter { $0.bundleID == bundleID }
+        let candidates = catalog.infos.filter { $0.bundleID == bundleID && $0.allowsAutomaticAppSelection }
         guard let first = candidates.first else { return nil }
         if case .window(let id) = active, candidates.contains(where: { $0.id == id }) { return id }
         guard candidates.count > 1 else { return first.id }
@@ -2334,6 +2334,10 @@ package final class StreamCoordinator {
                 active = .none
             }
         }
+        if case .window(let id) = active, let source = streamedPID, source.window == id,
+           !lockReading.locked, routes.values.contains(.accountLogin) {
+            Task.detached { AppTextFocusReader.prepare(in: source.pid) }
+        }
         broadcastList()
         // Mid-switch requests (a viewport, the last client leaving) are applied by the defer.
     }
@@ -2587,45 +2591,42 @@ package final class StreamCoordinator {
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
         logClick(event, in: rect)
         injector.apply(event, in: rect, from: device)
-        reportTextFocus(after: event, from: device)
+        reportTextFocus(after: event, in: rect, from: device)
     }
 
-    private func reportTextFocus(after event: InputEvent, from device: ObjectIdentifier) {
-        guard case .pointer(.leftUp, _, _) = event, routes[device] == .accountLogin,
+    private func reportTextFocus(after event: InputEvent, in rect: CGRect, from device: ObjectIdentifier) {
+        guard case .pointer(.leftUp, let x, let y) = event, !rect.isNull, routes[device] == .accountLogin,
               !lockReading.locked, let source = streamedPID, active == .window(source.window) else { return }
         let tap = UUID()
+        let point = InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
         focusReports[device] = tap
         Task { @MainActor [weak self] in
             // The posted click is consumed by the target application's run loop.
             try? await Task.sleep(for: .milliseconds(150))
-            guard let self, self.focusReports[device] == tap else { return }
+            guard let self else { return }
+            @MainActor func isCurrent() -> Bool {
+                self.focusReports[device] == tap && !self.lockReading.locked
+                    && self.active == .window(source.window) && self.connections[device] != nil
+            }
             defer { if self.focusReports[device] == tap { self.focusReports[device] = nil } }
-            let editable = await Task.detached { Self.focusedEditor(in: source.pid) }.value
-            guard self.focusReports[device] == tap, !self.lockReading.locked,
-                  self.active == .window(source.window), let connection = self.connections[device] else { return }
+            guard isCurrent() else { return }
+            var editable = await Task.detached { AppTextFocusReader.focusedEditor(in: source.pid, at: point) }.value
+            // A cold web renderer can take a moment to publish its first focused element.
+            if editable == nil {
+                guard isCurrent() else { return }
+                await Task.detached { AppTextFocusReader.prepare(in: source.pid) }.value
+                for delay in [200, 400, 800] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard isCurrent() else { return }
+                    editable = await Task.detached { AppTextFocusReader.focusedEditor(in: source.pid, at: point) }.value
+                    if editable != nil { break }
+                }
+            }
+            guard isCurrent(), let connection = self.connections[device], let editable else { return }
             let state = AppTextFocus(window: source.window, editable: editable, tap: tap)
             self.server.send(StreamMessage(kind: .appTextFocus, timestamp: Date().timeIntervalSince1970,
                                            isKeyframe: false, payload: Wire.encode(state)), to: connection)
         }
-    }
-
-    private nonisolated static func focusedEditor(in pid: pid_t) -> Bool {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &raw) == .success,
-              let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
-        let element = raw as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-        if let role = role as? String, [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) { return true }
-        // Web contenteditable controls may report AXGroup. Editable text selections support writes.
-        var editable: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editable) == .success,
-           let editable = editable as? Bool { return editable }
-        var writable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, kAXSelectedTextRangeAttribute as CFString, &writable) == .success && writable.boolValue
     }
 
     private func releaseHeldInput() {
@@ -2643,7 +2644,7 @@ package final class StreamCoordinator {
                     continue
                 }
                 logClick(event, in: rect); injector.apply(event, in: rect, from: device)
-                reportTextFocus(after: event, from: device)
+                reportTextFocus(after: event, in: rect, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac

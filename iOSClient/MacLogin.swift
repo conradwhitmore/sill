@@ -117,9 +117,10 @@ final class MacLoginBridge {
     }
 
     private static func relay(_ ssh: SSHClient, _ local: NWConnection) async throws {
-        // open -g starts the GUI helper in the logged-in account if it is not running.
+        // AppleScript's launch starts a stopped helper without sending a running one
+        // AppKit's reopen event, which the menu bar app handles by showing Settings.
         let command = #"""
-        /usr/bin/open -gj -b com.wentangpeng.pocketsill.helper >/dev/null 2>&1
+        /usr/bin/osascript -e 'launch application id "com.wentangpeng.pocketsill.helper"' >/dev/null || exit 1
         i=0; while [ ! -S "$HOME/.pocketsill/session.sock" ] && [ "$i" -lt 50 ]; do /bin/sleep 0.1; i=$((i+1)); done
         exec /usr/bin/nc -U "$HOME/.pocketsill/session.sock"
         """#

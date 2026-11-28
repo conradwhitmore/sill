@@ -15,6 +15,16 @@ public struct WindowInfo: Codable, Hashable, Identifiable {
     public var bundleID: String
     public var width: Int      // points
     public var height: Int
+    /// Supplied for ChatGPT's Computer Use panel titles to distinguish a conversation of the same name.
+    public var isSystemDialog: Bool?
+
+    public var hasComputerUsePanelTitle: Bool {
+        bundleID == "com.openai.codex" && (title == "Computer Use" || title == "Computer Use Controls")
+    }
+
+    public var allowsAutomaticAppSelection: Bool {
+        !hasComputerUsePanelTitle || isSystemDialog == false
+    }
 
     public init(id: UInt32, title: String, appName: String, bundleID: String, width: Int, height: Int) {
         self.id = id; self.title = title; self.appName = appName; self.bundleID = bundleID
