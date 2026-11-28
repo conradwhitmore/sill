@@ -100,7 +100,8 @@ extension StreamClient {
                         if bundleID == nil { timeout = "在 Mac 上找不到 \(name)。" }
                     }
                     if let bundleID {
-                        let candidates = windows.filter { $0.bundleID == bundleID }
+                        let siblings = windows.filter { $0.bundleID == bundleID }
+                        let candidates = siblings.filter(\.allowsAutomaticAppSelection)
                         if case .window(let id) = active, candidates.contains(where: { $0.id == id }) {
                             shortcutBundleID = bundleID
                             cancelAppShortcut()
@@ -110,7 +111,7 @@ extension StreamClient {
                             // A host may drop a pick during another source switch. Retry the window
                             // selection while it is listed, without launching an app a second time.
                             lastPick = .now
-                            if shortcutSupport && candidates.count > 1 {
+                            if shortcutSupport && candidates.count > 1 && siblings.count == candidates.count {
                                 openShortcutApp(bundleID)
                             } else {
                                 select(.window(first.id))

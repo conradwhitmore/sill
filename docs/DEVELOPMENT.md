@@ -1237,8 +1237,8 @@ the Mac as keys instead, typed by the Mac's own layout and repeated when held: t
 hardware keyboard section above. Every input method's keyboard, and every other
 script's, types through iPadOS as described here.)
 An input method (Chinese Zhuyin or Pinyin, Japanese, Korean and the like)
-composes on the device: what it is composing shows at the top middle of the
-picture, its candidates show where iPadOS puts them (on the on-screen keyboard,
+composes on the device: what it is composing shows at the bottom middle of the
+visible input area, its candidates show where iPadOS puts them (on the on-screen keyboard,
 or with a hardware keyboard beside the composition), and only the text chosen
 goes to the Mac, typed as any text is. While it composes, every key is the input
 method's (the arrows move through its candidates, Return chooses, Esc does what

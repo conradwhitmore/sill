@@ -249,10 +249,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         set {}
     }
 
-    /// A composition on show keeps to the top middle of the picture when this view changes size.
+    /// Keep a visible composition or keyboard-name hint above the bottom edge as the layout changes.
     override func layoutSubviews() {
         super.layoutSubviews()
-        if composition.isComposing { layoutCompositionLabel() }
+        if !compositionLabel.isHidden { layoutCompositionLabel() }
     }
 
     // MARK: - Coordinates
@@ -1443,7 +1443,7 @@ extension InputOverlayView {
     /// Where an input method's candidates go with a hardware keyboard: beside the composition label.
     func firstRect(for range: UITextRange) -> CGRect { compositionLabel.isHidden ? caretRect(for: endOfDocument) : compositionLabel.frame }
     func caretRect(for position: UITextPosition) -> CGRect {
-        let anchor = compositionLabel.isHidden ? compositionAnchor : compositionLabel.frame
+        let anchor = compositionLabel.isHidden ? compositionFrame(for: CGSize(width: 0, height: 24)) : compositionLabel.frame
         return CGRect(x: anchor.maxX, y: anchor.minY, width: 2, height: max(anchor.height, 24))
     }
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
@@ -1451,11 +1451,14 @@ extension InputOverlayView {
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
     func characterRange(at point: CGPoint) -> UITextRange? { nil }
 
-    /// The top middle of the picture, where the composition shows.
-    private var compositionAnchor: CGRect {
-        let rect = HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize)
-        let area = rect.width > 0 ? rect : bounds
-        return CGRect(x: area.midX, y: area.minY + 16, width: 0, height: 0)
+    /// In portrait the entire input view pans with the stream. Its bottom already meets the
+    /// keyboard in that layout; only subtract an overlap when the keyboard actually covers it.
+    private func compositionFrame(for size: CGSize) -> CGRect {
+        let keyboard = keyboardLayoutGuide.layoutFrame
+        let bottom = keyboard.isEmpty ? bounds.maxY : min(bounds.maxY, keyboard.minY)
+        let width = min(size.width, max(0, bounds.width - 32))
+        return CGRect(x: bounds.midX - width / 2, y: max(bounds.minY, bottom - 16 - size.height),
+                      width: width, height: size.height)
     }
 
     /// The keyboard just switched (⌃Space, the Globe key): its name, for a second. Not Emoji's or
@@ -1482,7 +1485,7 @@ extension InputOverlayView {
         place(marked)
     }
 
-    /// The composition label, showing `text` at the top middle of the picture.
+    /// Show the composition or a brief keyboard-name hint.
     private func place(_ text: String) {
         compositionLabel.text = text
         layoutCompositionLabel()
@@ -1490,13 +1493,9 @@ extension InputOverlayView {
         bringSubviewToFront(compositionLabel)
     }
 
-    /// The composition label's frame for its text, at the top middle of the picture.
     private func layoutCompositionLabel() {
-        let size = compositionLabel.sizeThatFits(CGSize(width: bounds.width - 32, height: .greatestFiniteMagnitude))
-        let anchor = compositionAnchor
-        let width = min(size.width, bounds.width - 32)
-        compositionLabel.frame = CGRect(x: min(max(anchor.minX - width / 2, 16), bounds.width - 16 - width),
-                                        y: anchor.minY, width: width, height: size.height)
+        let size = compositionLabel.sizeThatFits(CGSize(width: max(0, bounds.width - 32), height: .greatestFiniteMagnitude))
+        compositionLabel.frame = compositionFrame(for: size)
     }
 }
 
