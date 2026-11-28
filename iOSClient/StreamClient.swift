@@ -697,7 +697,28 @@ final class StreamClient: ObservableObject {
     /// This connection has delivered a window list, and the host's launch ID it carried
     /// (`WindowList.launchID`; nil from an older host): a move hands the session only to a
     /// connection whose first list names the same host (`moveProbed`), so none starts before.
-    private var sessionListed = false
+    private(set) var sessionListed = false
+    var shortcutConnectionBusy: Bool {
+        connection != nil || session != nil || remoteDial != nil || reconnect != nil
+            || homeAsk != nil || homeDialer != nil || pairingDial != nil || afterPairingWatch != nil
+    }
+    @Published var accountBusy = false
+    @Published var accountMessage: String?
+    @Published var destination = StreamClient.savedDestination()
+    var accountBridge: MacLoginBridge?
+    var accountTask: Task<Void, Never>?
+    @Published var accountNeedsPassword = false
+    @Published var shortcutBundleID: String?
+    @Published var appTextFocus: AppTextFocus?
+    var targetWindow: WindowInfo? {
+        guard lockWhy == nil, case .window(let id) = active, let shortcutBundleID else { return nil }
+        return windows.first { $0.id == id && $0.bundleID == shortcutBundleID }
+    }
+    var shortcutSupport = false
+    var shortcutTask: Task<Void, Never>?
+    var shortcutID: UUID?
+    @Published var shortcutMessage: String?
+    @Published var shortcutError: String?
     private var sessionHost: String?
     /// The network listing (its `sightings.since`) a move found to be another Mac: not tried again
     /// while it lasts (DiscoveryPolicy.moveToNetwork).
@@ -1363,6 +1384,7 @@ final class StreamClient: ObservableObject {
     /// Starts the network browser, once; from then on it is only made again (`rebuildBrowser`). The
     /// nearby one follows the policy (`updateDiscovery`).
     func startBrowsing() {
+        guard !MacLoginProfile.accountMode else { return }
         guard !browsing else { return }
         browsing = true
         searchingSince = ProcessInfo.processInfo.systemUptime
@@ -1766,6 +1788,7 @@ final class StreamClient: ObservableObject {
     /// Runs the policy on what is known now: starts or stops the nearby browser, shows the hint,
     /// keeps an idle status line in step, and looks again at the network's 3 s mark. Main thread.
     func updateDiscovery() {
+        guard !MacLoginProfile.accountMode else { return }
         #if DEBUG
         if mockDiscovery { return }
         #endif
@@ -2048,7 +2071,7 @@ final class StreamClient: ObservableObject {
                     self.setRoute(from: path, fresh: true)
                     self.pathSignals = PathSignals()
                     self.lastPongAt = ProcessInfo.processInfo.systemUptime
-                    if trust.tls {
+                    if trust.tls || self.accountBridge != nil {
                         self.awaitFirstList(c)   // connected at its first window list (`homeSessionReady`)
                     } else {
                         self.markConnected(endpoint: endpoint, name: name)
@@ -2270,6 +2293,7 @@ final class StreamClient: ObservableObject {
     /// while (2026-09-24, twice). Not before this connection's first window list, which names the
     /// host the move must reach again (`moveProbed`). Main thread.
     private func moveToNetworkIfListed() {
+        guard !MacLoginProfile.accountMode else { return }
         moveCheck?.cancel()
         moveCheck = nil
         guard connected, connectedDirectly, sessionListed, moving == nil, connection != nil,
@@ -2338,6 +2362,7 @@ final class StreamClient: ObservableObject {
     /// row (not home), never beside another move, and not before the session's first window list and
     /// its own verified kind 18. Main thread.
     func moveHomeIfListed() {
+        guard !MacLoginProfile.accountMode else { return }
         homeMoveCheck?.cancel()
         homeMoveCheck = nil
         // A row no longer listed is forgotten, its refusal and its tries: listed again, it is tried afresh.
@@ -2988,6 +3013,7 @@ final class StreamClient: ObservableObject {
     /// browsers' results change, when iOS says something of the session connection's path, at the
     /// session's first window list, after a move, and at the plan's own look again. Main thread.
     private func followBestPath() {
+        guard !MacLoginProfile.accountMode else { return }
         pathCheck?.cancel()
         pathCheck = nil
         guard connected, connection != nil, sessionListed else { return }
@@ -3544,6 +3570,8 @@ final class StreamClient: ObservableObject {
     /// meanwhile the stream screen stays, and a second tap does nothing. A Mac from before kind 44 skips
     /// the ask: its picture is the keyframe kept, 300 ms later.
     func disconnect() {
+        cancelAppShortcut()
+        shortcutBundleID = nil
         guard freshPictureWait == nil else { return }
         switch freshPictureOnLeaving() {
         case .stored:
@@ -3735,6 +3763,7 @@ final class StreamClient: ObservableObject {
     /// never delivered its window list: the connect screen never left, and its Remote rows must not
     /// vanish for another 3 s. Main thread.
     func tearDown(status: String, restartSearch: Bool = true) {
+        closeMacLogin()
         // Picture in Picture shows nothing of a session that has ended: it stops (PictureInPicturePolicy.stops;
         // the reconnect runs when Sill comes back, as after any stay in the background).
         pictureInPicture.end(.sessionEnded, why: "the session ended (\(status))")
@@ -3775,6 +3804,9 @@ final class StreamClient: ObservableObject {
         notice = nil
         hostVersion = nil
         hostProtocol = nil
+        shortcutSupport = false
+        shortcutBundleID = nil
+        appTextFocus = nil
         hostGestures = nil
         hostKeyRepeat = nil
         hostDesktopDisplays = nil
@@ -3936,7 +3968,8 @@ final class StreamClient: ObservableObject {
     /// The Desktop on this device's own initiative (DiscoveryPolicy.autoDesktop): a connection's first
     /// list, a Desktop the Mac stopped, a closed window, a re-check. Its spacing starts here, and a
     /// re-check of the spacing before is over.
-    private func askForDesktopByItself() {
+    func askForDesktopByItself() {
+        guard !usesImmersiveControls, shortcutID == nil else { return }
         desktopRecheck?.cancel()
         desktopRecheck = nil
         lastAutoDesktop = Date()
@@ -4491,6 +4524,13 @@ final class StreamClient: ObservableObject {
                 // not at `.ready`: the Mac has admitted this device's key.
                 self.remoteSessionReady()
                 self.homeSessionReady()
+                if self.accountBridge != nil && !self.connected {
+                    self.firstListDeadline?.cancel()
+                    self.firstListDeadline = nil
+                    self.markConnected(endpoint: from?.endpoint, name: MacLoginProfile.local.host)
+                    self.accountBusy = false
+                    self.beginAppShortcut(self.destination)
+                }
                 // The host this session runs on, which a move to the network must reach again
                 // (`moveProbed`); its first list is what lets a move start.
                 self.sessionHost = list.launchID
@@ -4532,13 +4572,27 @@ final class StreamClient: ObservableObject {
                 }
                 if self.macName != list.macName { self.macName = list.macName; self.loadWindowOrder() }
                 let previous = self.active
+                let previousWindows = self.windows
                 self.windows = list.windows
                 self.active = list.active
+                self.shortcutSupport = list.appShortcuts == true
                 // Forget thumbnails for windows that are gone.
                 let live = Set(list.windows.map(\.id))
                 self.thumbnails = self.thumbnails.filter { live.contains($0.key) }
                 // The first list after a move without a fence: if the Mac stopped the stream meanwhile,
                 // what this device was watching is picked again (`resumeSource`).
+                if self.usesImmersiveControls {
+                    // A document, settings window or other top-level window opened by this
+                    // app follows the action that opened it. A closed window returns to a sibling.
+                    if self.shortcutID == nil, let target = self.shortcutBundleID, why == nil {
+                        let siblings = list.windows.filter { $0.bundleID == target }
+                        let oldIDs = Set(previousWindows.map(\.id))
+                        let added = siblings.first { !oldIDs.contains($0.id) }
+                        let next = added ?? (list.active == .none && previous != .none ? siblings.first : nil)
+                        if let next, list.active != .window(next.id) { self.select(.window(next.id)) }
+                    }
+                    return
+                }
                 if let resume = self.resumeSource {
                     self.resumeSource = nil
                     if list.active == .none {
@@ -4602,9 +4656,25 @@ final class StreamClient: ObservableObject {
             guard let (bundleID, png) = ImageBlob.decodeIcon(data),
                   let image = UIImage(data: png) else { return }
             DispatchQueue.main.async { self.icons[bundleID] = image }
+        case .appTextFocus:
+            guard let focus = Wire.decode(AppTextFocus.self, from: data) else { return }
+            let from = connection
+            DispatchQueue.main.async {
+                guard self.connection === from, self.targetWindow?.id == focus.window else { return }
+                self.appTextFocus = focus
+            }
+        case .shortcutUnlock:
+            guard let reply = Wire.decode(ShortcutUnlockFailure.self, from: data) else { return }
+            let from = connection
+            DispatchQueue.main.async {
+                guard self.connection === from else { return }
+                guard self.shortcutID == reply.request else { return }
+                self.endAppShortcut(error: reply.reason)
+            }
         case .appList:
             guard let apps = Wire.decode([AppInfo].self, from: data) else { return }
-            DispatchQueue.main.async { self.apps = apps }
+            let from = connection
+            DispatchQueue.main.async { if self.connection === from { self.apps = apps } }
         case .cursorShape:
             guard let (hotspot, size, png) = CursorShapeBlob.decode(data), let image = UIImage(data: png) else { return }
             DispatchQueue.main.async { self.cursorShape = CursorShape(image: image, hotspot: hotspot, size: size) }

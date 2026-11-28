@@ -599,7 +599,7 @@ struct HostSettingsPanel: View {
                 // `takesDirectWireless`, 2026-10-29): off from a directly connected device is
                 // allowed, as on the Mac, and its consequence is written beside it. No row for a host
                 // without it.
-                if let direct = shown.directWireless {
+                if !MacLoginProfile.accountMode, let direct = shown.directWireless {
                     let locked = Self.directWirelessLock(remote: remoteRoute != nil, takes: state.takesDirectWireless, mac: mac)
                     Rows {
                         Toggle(isOn: binding(direct) { HostSettingsChange(directWireless: $0) }) {
@@ -617,7 +617,7 @@ struct HostSettingsPanel: View {
                 if !state.persistent {
                     Footnote(text: "SillHost keeps these until it quits.")
                 }
-                awayFromHome
+                if !MacLoginProfile.accountMode { awayFromHome }
             } else if olderMac {
                 Label("Update Sill on \(mac) to change these from here.", systemImage: "arrow.down.circle")
                     .font(.body)

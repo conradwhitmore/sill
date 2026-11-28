@@ -20,6 +20,10 @@ enum AppIdentity {
     /// identifier (Scripts/make-app.sh), and so the first clause of its designated requirement.
     static let sill = "me.saffer.sill.mac"
 
+    private static func isHostID(_ id: String) -> Bool {
+        [sill, "com.wentangpeng.pocketsill.helper"].contains(id.lowercased())
+    }
+
     /// How the running code is signed.
     enum Signature: Equatable, Sendable {
         /// No signature at all: an x86_64 build (the linker signs only arm64 code).
@@ -61,12 +65,12 @@ enum AppIdentity {
     /// - A `.app` folder, in any case (the rule before 2026-10-29, kept so nothing that refused the
     ///   hooks takes them now).
     static func isSillApp(_ f: Facts) -> Bool {
-        if let id = f.signingIdentifier, id.lowercased() == sill { return true }
+        if let id = f.signingIdentifier, isHostID(id) { return true }
         switch f.signature {
         case .certificate, .unreadable: return true
         case .adHoc, .unsigned: break
         }
-        if let id = f.bundleIdentifier, id.lowercased() == sill { return true }
+        if let id = f.bundleIdentifier, isHostID(id) { return true }
         return (f.bundlePath as NSString).pathExtension.lowercased() == "app"
     }
 
@@ -76,7 +80,7 @@ enum AppIdentity {
     static func note(_ f: Facts) -> String? {
         guard isSillApp(f), (f.bundlePath as NSString).pathExtension.lowercased() != "app" else { return nil }
         let why: String
-        if let id = f.signingIdentifier, id.lowercased() == sill {
+        if let id = f.signingIdentifier, isHostID(id) {
             why = "signed \(id)"
         } else if f.signature == .certificate {
             why = "signed with a certificate"

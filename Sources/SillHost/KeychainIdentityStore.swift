@@ -58,9 +58,10 @@ import Security
 /// (the same posture as the iOS device key, WhenUnlockedThisDeviceOnly). The legacy store keeps the
 /// login keychain's own default, as it always did.
 package final class KeychainIdentityStore: IdentityStore {
-    static let keyTag = Data("me.saffer.sill.remote.host-key".utf8)
+    static let keyTag = Data("\(service).host-key".utf8)
     static let label = "Sill Remote Access"
-    static let service = "me.saffer.sill.remote"
+    static let service = Bundle.main.bundleIdentifier == "com.wentangpeng.pocketsill.helper"
+        ? "com.wentangpeng.pocketsill.remote" : "me.saffer.sill.remote"
     static let recognitionAccount = "recognition-key"
     static let pairedAccount = "paired-devices"
     static let requirePairingAccount = "require-pairing"

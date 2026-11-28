@@ -4,6 +4,7 @@ import StreamProtocol
 
 struct ContentView: View {
     @StateObject private var client = StreamClient()
+    @State private var resumeApp = false
     /// Tells the host what this device sees, once a second while connected. Also covers the DEBUG
     /// harness's `-SillLive 1` session, which runs on this same client.
     @StateObject private var statsReporter = ClientStatsReporter()
@@ -13,7 +14,18 @@ struct ContentView: View {
         root.onAppear { statsReporter.attach(to: client) }
             // This window's sound: a scene in the background is not heard, though another keeps the app
             // active (inactive is still on screen: Control Center over it, a headless simulator).
-            .onChange(of: scenePhase, initial: true) { _, phase in client.sound.setSceneForeground(phase != .background) }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                client.sound.setSceneForeground(phase != .background)
+                guard MacLoginProfile.accountMode else { return }
+                if phase == .background { resumeApp = true }
+                if phase == .active && resumeApp {
+                    resumeApp = false
+                    if !client.connected { client.startMacLogin() }
+                    else if client.shortcutID == nil, client.lockWhy != nil || (client.usesImmersiveControls && client.targetWindow == nil) {
+                        client.beginAppShortcut(client.destination)
+                    }
+                }
+            }
     }
 
     @ViewBuilder private var root: some View {
@@ -34,11 +46,31 @@ struct ContentView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if client.connected {
-                StreamScreen(client: client)
+                if client.usesImmersiveControls { RemoteAppScreen(client: client) }
+                else { StreamScreen(client: client) }
+            } else if MacLoginProfile.accountMode {
+                MacLoginView(client: client)
             } else {
                 ConnectScreen(client: client)
             }
         }
+        .disabled(client.shortcutMessage != nil)
+        .overlay {
+            if let message = client.shortcutMessage {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    VStack(spacing: 16) {
+                        ProgressView()
+                        Text(message)
+                        Button("取消") { client.cancelAppShortcut() }
+                    }
+                }
+            }
+        }
+        .alert("PocketSill", isPresented: Binding(get: { client.shortcutError != nil },
+                                                   set: { if !$0 { client.shortcutError = nil } })) {
+            Button("好") { client.shortcutError = nil }
+        } message: { Text(client.shortcutError ?? "") }
         .preferredColorScheme(.dark)
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -47,6 +79,10 @@ struct ContentView: View {
             #if DEBUG
             SecondWindow.openFromLaunchArgument()   // -SillSecondWindow 1
             #endif
+            if MacLoginProfile.accountMode {
+                client.startMacLogin()
+                return
+            }
             client.startBrowsing()
             client.startRemote()                 // saved Macs without a key are cleared; DEBUG pairing arguments
             #if DEBUG

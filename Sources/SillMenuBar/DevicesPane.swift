@@ -13,7 +13,20 @@ struct LiveDevicesPane: View {
     let model: AppModel
     @Bindable var settings: HostSettings
 
+    @AppStorage(ShortcutUnlock.preference) private var allowShortcutUnlock = false
+
     var body: some View {
+        if ShortcutUnlock.accountLoginOnly {
+            Form {
+                LabeledContent("Mac account", value: NSUserName())
+                Toggle("Allow app shortcuts to unlock this Mac", isOn: $allowShortcutUnlock)
+            }
+        } else {
+            originalDevices
+        }
+    }
+
+    private var originalDevices: some View {
         DevicesPane(status: model.coordinator?.status.snapshot.remote ?? RemoteStatus(),
                     requirePairing: Binding(get: { settings.config.requirePairing }, set: { model.setRequirePairing($0) }),
                     showPairingWindowToScreenSharing: $settings.showPairingWindowToScreenSharing,
@@ -44,6 +57,7 @@ struct DevicesPane: View {
         var rename: (String, String) -> Void = { _, _ in }
     }
 
+    @AppStorage(ShortcutUnlock.preference) private var shortcutUnlock = false
     let status: RemoteStatus
     @Binding var requirePairing: Bool
     /// Screen Sharing and other remote desktop apps show the pairing window (off by default).
@@ -117,6 +131,7 @@ struct DevicesPane: View {
             // restart; the Mac's alone. While it is on, its two switches (#275's display; the plan's open decision 5's
             // scope) and its warning, from the host's status.
             Section {
+                Toggle("Allow app shortcuts to unlock this Mac", isOn: $shortcutUnlock)
                 Toggle(PrivacyPolicy.Words.toggle, isOn: $lockAfterSession)
                 if lockAfterSession {
                     Toggle(PrivacyPolicy.Words.sleepToggle, isOn: $lockSleepsDisplay)

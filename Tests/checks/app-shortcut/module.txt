@@ -1,0 +1,5 @@
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/StreamMessage.swift
+iOSClient/SillLinks.swift
+iOSClient/AppShortcut.swift
+flags: -parse-as-library

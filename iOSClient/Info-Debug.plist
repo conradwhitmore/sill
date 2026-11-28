@@ -2,15 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>PocketSillHost</key>
+	<string>$(POCKETSILL_HOST)</string>
+	<key>PocketSillUser</key>
+	<string>$(POCKETSILL_USER)</string>
+	<key>PocketSillKeys</key>
+	<string>$(POCKETSILL_KEYS)</string>
 	<!-- iPhones with ProMotion hold app rendering at 60 Hz unless the app asks; the stream is 120 fps
 	     on those panels, so ask. iPads ignore this key. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<!-- Export compliance: Sill uses no encryption but Apple's own, so uploads, TestFlight builds
-	     included, skip the encryption questions. Look again before adding cipher code or a crypto
-	     library of Sill's own (docs/app-store-metadata.md section 6). -->
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your Mac on the local network.</string>
 	<!-- DEBUG ONLY: Info.plist (the Release configuration's) plus `_silltest._tcp`, which the Debug
@@ -43,6 +44,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>sill</string>
+				<string>pocketsill</string>
 			</array>
 		</dict>
 	</array>

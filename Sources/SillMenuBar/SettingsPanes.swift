@@ -26,7 +26,12 @@ struct SettingsPane: View {
             case .streaming: StreamingPane(model: model, settings: model.settings)
             case .virtualDisplay: VirtualDisplayPane(model: model, settings: model.settings)
             case .permissions: PermissionsPane(model: model)
-            case .remoteAccess: LiveRemoteAccessPane(model: model, settings: model.settings)
+            case .remoteAccess:
+                if ShortcutUnlock.accountLoginOnly {
+                    Form { LabeledContent("Authentication", value: "macOS Remote Login (SSH)") }
+                } else {
+                    LiveRemoteAccessPane(model: model, settings: model.settings)
+                }
             }
         }
         .formStyle(.grouped)
@@ -198,6 +203,7 @@ private struct GeneralPane: View {
         let snapshot = model.coordinator?.status.snapshot ?? HostStatusSnapshot()
         switch snapshot.network {
         case .advertising(let name): return "“\(name)”"
+        case .accountLogin: return "macOS Remote Login (SSH)"
         case .notAdvertised: return "Not advertised (test pattern mode)"
         case .failed: return "Not visible (the listener failed)"
         case .waiting: return "Not yet (waiting for the network)"

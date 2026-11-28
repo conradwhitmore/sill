@@ -14,6 +14,7 @@ package struct HostStatusSnapshot: Equatable {
     /// The listener and its Bonjour registration.
     package enum Network: Equatable {
         case starting
+        case accountLogin
         /// Listening; Bonjour has not confirmed a name yet.
         case registering
         /// The name devices see. Bonjour renames on a clash ("Noah’s MacBook Pro (2)").

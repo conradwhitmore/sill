@@ -99,6 +99,8 @@ public enum StreamMessageKind: UInt8 {
                              // whose window list says `desktopDisplays` 2 or more; ignored unless the Desktop
                              // streams, refused while the Mac is locked. A person at the device (DisplayWake).
                              // `{"number": n}` is kept for PR #296's list
+    case shortcutUnlock = 220    // PocketSill: device request UUID, host failure with the same UUID
+    case appTextFocus = 221      // host → client: keyboard state for the tapped app window
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

@@ -209,7 +209,7 @@ enum StatusText {
                     "Sill appears on your iPhone and iPad once this Mac is on Wi-Fi or Ethernet and Local Network access is allowed.")
         case .notAdvertised(let port):
             return ("Test Pattern Mode", "Not advertised; test clients connect to port \(port).")
-        case .registering, .advertising:
+        case .registering, .advertising, .accountLogin:
             break
         }
         if !permissions.screenRecording {
@@ -226,6 +226,7 @@ enum StatusText {
         if case .advertising(let name) = s.network {
             return ("Waiting for a Device", "Open Sill on your iPhone or iPad. This Mac appears as “\(name)”.")
         }
+        if s.network == .accountLogin { return ("Waiting for iPhone", "Connect using your Mac account in PocketSill.") }
         return ("Waiting for a Device", "Registering on the local network…")
     }
 
