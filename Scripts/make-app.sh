@@ -26,13 +26,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-install=0; open_app=0; release=0
+install=0; open_app=0; release=0; pocketsill=0
 for arg in "$@"; do
     case "$arg" in
+        --pocketsill) pocketsill=1 ;;
         --install) install=1 ;;
         --open) open_app=1 ;;
         --release) release=1 ;;
-        *) echo "usage: $0 [--install] [--open] [--release]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--pocketsill] [--install] [--open] [--release]" >&2; exit 2 ;;
     esac
 done
 # --release is for notarization, which accepts only a Developer ID Application signature and says
@@ -67,6 +68,15 @@ fi
 
 bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Packaging/Info.plist)"
 
+product_name=Sill
+process_pattern='/Sill\.app/Contents/MacOS/Sill'
+if [ "$pocketsill" = 1 ]; then
+    if [ "$release" = 1 ]; then echo "PocketSill uses local development signing." >&2; exit 2; fi
+    product_name="PocketSill Helper"
+    bundle_id=com.wentangpeng.pocketsill.helper
+    process_pattern='/PocketSill Helper\.app/Contents/MacOS/Sill'
+fi
+
 # SILL_UNIVERSAL=1: one Sill.app for Apple silicon and Intel Macs (#62), one build per architecture
 # joined with lipo. Not one `swift build --arch arm64 --arch x86_64`: that needs Xcode's XCBuild, and
 # the Command Line Tools alone must still build this. Each architecture has its own scratch path: in
@@ -87,8 +97,8 @@ else
     swift build -c release --product SillMenuBar
     bin="$(swift build -c release --product SillMenuBar --show-bin-path)"
 fi
-app=.build/Sill.app
-stage=.build/Sill.app.partial      # assembled aside, so a failed run never leaves half a bundle
+app=".build/$product_name.app"
+stage="$app.partial"      # assembled aside, so a failed run never leaves half a bundle
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
 # The executable, with the SDK it was compiled against recorded in it. SwiftPM links without
@@ -100,6 +110,10 @@ minos="$(xcrun vtool -show-build "$bin/SillMenuBar" | awk '$1 == "minos" && !fou
 xcrun vtool -set-build-version macos "${minos:?vtool reported no deployment target for $bin/SillMenuBar}" \
     "$(xcrun --sdk macosx --show-sdk-version)" -output "$stage/Contents/MacOS/Sill" "$bin/SillMenuBar"
 cp Packaging/Info.plist "$stage/Contents/Info.plist"
+if [ "$pocketsill" = 1 ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$stage/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $product_name" "$stage/Contents/Info.plist"
+fi
 build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$stage/Contents/Info.plist"
 # The commit this Sill is built from, sealed by its code signature (docs/one-click-update-plan.md §12d, R1):
@@ -334,7 +348,7 @@ echo "Built $app, version $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVers
 echo "  identity keychain: ${keychain_note:-login keychain}"
 codesign -d -r- "$app" 2>&1 | sed -n 's/^# *designated => /  designated requirement: /p; s/^designated => /  designated requirement: /p'
 
-dest="${SILL_INSTALL_DIR:-/Applications}/Sill.app"
+dest="${SILL_INSTALL_DIR:-/Applications}/$product_name.app"
 if [ "$install" = 1 ]; then
     # An iPad build of the iOS client installed on this Mac would also be a Sill.app: never replace
     # anything that is not this app.
@@ -348,9 +362,9 @@ if [ "$install" = 1 ]; then
     # Quit a running Sill.app first. SIGTERM goes through HostShutdown, which puts a staged window
     # back. The pattern matches Mac bundles only: the iOS Simulator's Sill.app is flat, and
     # `pkill -x Sill` would kill it too.
-    if pgrep -f 'Sill\.app/Contents/MacOS/Sill' >/dev/null; then
-        pkill -TERM -f 'Sill\.app/Contents/MacOS/Sill' || true
-        for _ in $(seq 1 50); do pgrep -f 'Sill\.app/Contents/MacOS/Sill' >/dev/null || break; sleep 0.1; done
+    if pgrep -f "$process_pattern" >/dev/null; then
+        pkill -TERM -f "$process_pattern" || true
+        for _ in $(seq 1 50); do pgrep -f "$process_pattern" >/dev/null || break; sleep 0.1; done
     fi
     rm -rf "$dest"
     ditto "$app" "$dest"

@@ -201,6 +201,7 @@ package final class StreamCoordinator {
         }
     }
     private var rectCache: (id: CGWindowID, rect: CGRect, at: CFAbsoluteTime)?
+    private let shortcutUnlock = ShortcutUnlock()
     private var pendingLaunch: String?
     private var switching = false
     /// A restart of the active source is in flight (a settings change, a resize, a rate change,
@@ -237,6 +238,7 @@ package final class StreamCoordinator {
     private var listedFullScreen: CGWindowID?
     /// The app of the window `select` last resolved, so the sound still finds it while a regular-mode
     /// window streams on off the catalog's list (`windowsChanged`'s looks, issue #57; `audioKey`).
+    private var focusReports: [ObjectIdentifier: UUID] = [:]
     private var streamedPID: (window: CGWindowID, pid: pid_t)?
     /// Each connection's kind 17 changes of the last second (applied or refused), and when its
     /// "ignored" line was last printed: `settingsPerSecond` a second, one line a second at most.
@@ -724,7 +726,7 @@ package final class StreamCoordinator {
         server.onListenerState = { [weak self] state in
             let network: HostStatusSnapshot.Network
             switch state {
-            case .ready: network = .registering          // refined in `listenerChanged`
+            case .ready: network = ShortcutUnlock.accountLoginOnly ? .accountLogin : .registering          // refined in `listenerChanged`
             case .waiting(let e): network = .waiting("\(e)")
             case .failed(let e): network = .failed("\(e)")
             default: return
@@ -1222,6 +1224,19 @@ package final class StreamCoordinator {
         // and a device's clipboard text are refused; input lands only from whom the reading lets type (a
         // paired session at a locked screen, nobody off console), and from any other only the up of what
         // it holds down, where the pointer is. What the lock refuses wakes nothing either.
+        if message.kind == .shortcutUnlock {
+            guard let request = Wire.decode(UUID.self, from: message.payload),
+                  arrived == .screenLocked, lockReading == .screenLocked,
+                  !shuttingDown, !synthetic, connections[sender] != nil,
+                  routes[sender] == .accountLogin || (target.requirePairing && sessionPaired(sender)) else { return }
+            shortcutUnlock.request() { [weak self] failure in
+                guard let self, self.connections[sender] != nil else { return }
+                let reply = ShortcutUnlockFailure(request: request, reason: failure)
+                self.server.send(StreamMessage(kind: .shortcutUnlock, timestamp: Date().timeIntervalSince1970,
+                                               isKeyframe: false, payload: Wire.encode(reply)), to: connection)
+            }
+            return
+        }
         let reading = LockPolicy.restrictive(arrived, lockReading)
         switch lockDecision(message, input: input, from: sender, arrived: arrived) {
         case .take:
@@ -1283,11 +1298,17 @@ package final class StreamCoordinator {
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: req.bundleID)
                     ?? catalog.installedAppURL(for: req.bundleID) else { return }
             gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
-            pendingLaunch = req.bundleID
+            if req.fromShortcut == true, let id = preferredShortcutWindow(for: req.bundleID) {
+                await handlePick(.window(id))
+                return
+            }
+            // A shortcut waits for the window on its own connection, so abandoning it
+            // cannot leave a deferred pick behind on the Mac.
+            pendingLaunch = req.fromShortcut == true ? nil : req.bundleID
             let config = NSWorkspace.OpenConfiguration()
-            // The launch itself takes no focus on the Mac. Its first window is then picked for the
-            // device (`windowsChanged`), which in regular mode brings it forward like any pick.
-            config.activates = false
+            // The drawer opens quietly and picks the first window when it appears.
+            // A home-screen shortcut may activate or reopen the target immediately.
+            config.activates = req.fromShortcut == true
             NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
                 if let error { print("Launch failed: \(error.localizedDescription)") }
             }
@@ -1900,6 +1921,16 @@ package final class StreamCoordinator {
     }
 
     // MARK: Source switching
+
+    private func preferredShortcutWindow(for bundleID: String) -> UInt32? {
+        let candidates = catalog.infos.filter { $0.bundleID == bundleID }
+        guard let first = candidates.first else { return nil }
+        if case .window(let id) = active, candidates.contains(where: { $0.id == id }) { return id }
+        guard candidates.count > 1 else { return first.id }
+        let ids = Set(candidates.map(\.id))
+        let ordered = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        return ordered?.compactMap { $0[kCGWindowNumber as String] as? UInt32 }.first(where: ids.contains) ?? first.id
+    }
 
     /// A pick from a device's switcher, and one that waited out a restart (select's defer): one
     /// rule for both, so a queued pick is not lost to a select that starts before its Task runs.
@@ -2556,6 +2587,45 @@ package final class StreamCoordinator {
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
         logClick(event, in: rect)
         injector.apply(event, in: rect, from: device)
+        reportTextFocus(after: event, from: device)
+    }
+
+    private func reportTextFocus(after event: InputEvent, from device: ObjectIdentifier) {
+        guard case .pointer(.leftUp, _, _) = event, routes[device] == .accountLogin,
+              !lockReading.locked, let source = streamedPID, active == .window(source.window) else { return }
+        let tap = UUID()
+        focusReports[device] = tap
+        Task { @MainActor [weak self] in
+            // The posted click is consumed by the target application's run loop.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, self.focusReports[device] == tap else { return }
+            defer { if self.focusReports[device] == tap { self.focusReports[device] = nil } }
+            let editable = await Task.detached { Self.focusedEditor(in: source.pid) }.value
+            guard self.focusReports[device] == tap, !self.lockReading.locked,
+                  self.active == .window(source.window), let connection = self.connections[device] else { return }
+            let state = AppTextFocus(window: source.window, editable: editable, tap: tap)
+            self.server.send(StreamMessage(kind: .appTextFocus, timestamp: Date().timeIntervalSince1970,
+                                           isKeyframe: false, payload: Wire.encode(state)), to: connection)
+        }
+    }
+
+    private nonisolated static func focusedEditor(in pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &raw) == .success,
+              let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
+        let element = raw as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        if let role = role as? String, [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) { return true }
+        // Web contenteditable controls may report AXGroup. Editable text selections support writes.
+        var editable: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editable) == .success,
+           let editable = editable as? Bool { return editable }
+        var writable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, kAXSelectedTextRangeAttribute as CFString, &writable) == .success && writable.boolValue
     }
 
     private func releaseHeldInput() {
@@ -2573,6 +2643,7 @@ package final class StreamCoordinator {
                     continue
                 }
                 logClick(event, in: rect); injector.apply(event, in: rect, from: device)
+                reportTextFocus(after: event, from: device)
             case .chord(let keyCode, let flags, let device):
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac
@@ -3677,6 +3748,7 @@ package final class StreamCoordinator {
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
         list.keyRepeat = KeyRepeat.generation
+        list.appShortcuts = true
         // The Desktop's stops (DesktopDisplays), with two or more: a device's button reads "Desktop 2" and
         // steps with kind 47, and VoiceOver names the stop. None from a synthetic host, whose Desktop is the
         // test pattern, but under SILL_TEST_DISPLAYS; none while locked or off console (LockPolicy.list).

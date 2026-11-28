@@ -36,3 +36,29 @@ enum SillLinks {
         return url
     }
 }
+
+extension SillLinks {
+    enum Destination: Equatable {
+        case macOS
+        case app(String)
+
+        var name: String {
+            switch self {
+            case .macOS: return "macOS"
+            case .app(let name): return name
+            }
+        }
+    }
+
+    static func destination(in url: URL) -> Destination? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "pocketsill", (parts.host ?? "").isEmpty,
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.path == "/remote-controller", parts.fragment == nil,
+              let items = parts.queryItems, items.count == 1, items[0].name == "name",
+              let name = items[0].value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, name.utf8.count <= 255,
+              name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return name.caseInsensitiveCompare("macOS") == .orderedSame ? .macOS : .app(name)
+    }
+}

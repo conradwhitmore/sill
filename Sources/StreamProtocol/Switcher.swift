@@ -68,6 +68,8 @@ public struct WindowList: Codable {
     /// sends them as keys only to a host that says so (the device's KeyTyping). Set after the initializer,
     /// whose parameters stay as they were: `list.keyRepeat = KeyRepeat.generation`.
     public var keyRepeat: Int?
+    /// Supports foreground app shortcuts and paired requests to unlock this Mac.
+    public var appShortcuts: Bool?
     /// How many stops the Desktop has (DesktopDisplays: the Mac's displays, never Sill's own nor macOS's
     /// stand-in, one per mirror set), 2 or more, and which of them it shows, or comes back to while a
     /// window streams, counting from 1 in the cycle's order: 1 is the main display, then each display to
@@ -217,7 +219,11 @@ public enum LockedMac {
 
 public struct LaunchApp: Codable {
     public var bundleID: String
-    public init(bundleID: String) { self.bundleID = bundleID }
+    public var fromShortcut: Bool?
+    public init(bundleID: String, fromShortcut: Bool? = nil) {
+        self.bundleID = bundleID
+        self.fromShortcut = fromShortcut
+    }
 }
 
 /// Client → host: what the bar's long-press menu asks of a window, the three traffic lights.
@@ -268,5 +274,28 @@ public enum ImageBlob {
         let idStart = d.startIndex + 2
         guard let id = String(data: d.subdata(in: idStart..<(idStart + len)), encoding: .utf8) else { return nil }
         return (id, d.subdata(in: (idStart + len)..<d.endIndex))
+    }
+}
+
+public struct ShortcutUnlockFailure: Codable {
+    public let request: UUID
+    public let reason: String
+
+    public init(request: UUID, reason: String) {
+        self.request = request
+        self.reason = reason
+    }
+}
+
+/// The host reports only whether the tap focused an editor. Its contents stay in the app.
+public struct AppTextFocus: Codable, Equatable {
+    public let window: UInt32
+    public let editable: Bool
+    public let tap: UUID
+
+    public init(window: UInt32, editable: Bool, tap: UUID) {
+        self.window = window
+        self.editable = editable
+        self.tap = tap
     }
 }

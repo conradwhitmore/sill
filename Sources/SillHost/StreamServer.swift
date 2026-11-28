@@ -413,6 +413,8 @@ final class StreamServer {
     /// unpaired session.
     var homeTLS: Bool { homeDoor != nil }
 
+    private var accountListener: NWListener?
+    private var accountSocketLock: FileHandle?
     private var listener: NWListener                 // replaced whole, never reconfigured
     /// The Mac's name and `_sill._tcp`, a test registration (SILL_TEST_SERVICE_TYPE), or nil (the
     /// synthetic hosts, which devices must never find).
@@ -914,11 +916,62 @@ final class StreamServer {
         if !peerToPeer { disconnectPeerToPeerClients() }
     }
 
+    /// sshd runs the relay as the logged-in account. Only that Unix user can enter this directory.
+    private func startAccountListener() throws {
+        let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pocketsill")
+        let path = directory.appendingPathComponent("session.sock").path
+        if mkdir(directory.path, 0o700) != 0, errno != EEXIST { throw POSIXError(.EACCES) }
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw POSIXError(.EACCES) }
+        let fd = open(directory.appendingPathComponent("listener.lock").path,
+                      O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(.EACCES) }
+        let lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(.EADDRINUSE) }
+        if lstat(path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFSOCK, unlink(path) == 0 else { throw POSIXError(.EEXIST) }
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .unix(path: path)
+        let local = try NWListener(using: parameters)
+        local.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    guard let self else { connection.cancel(); return }
+                    connection.stateUpdateHandler = nil
+                    self.gate(connection) { self.serve(connection, route: .accountLogin, hello: $0) }
+                case .failed: connection.cancel()
+                default: break
+                }
+            }
+            connection.start(queue: self.queue)
+        }
+        local.stateUpdateHandler = { [weak self] state in
+            self?.onListenerState?(state)
+            if case .ready = state { _ = chmod(path, 0o600) }
+            if case .failed(let error) = state { print("PocketSill account listener: \(error)") }
+        }
+        accountSocketLock = lock
+        accountListener = local
+        local.start(queue: queue)
+    }
+
     /// Starts listening and advertising. Thread-safe: from here on the listener lives on `queue`.
     /// A closed home door (no identity) never listens: one line, and the CLI exits as it does when
     /// its listener fails; the app keeps running and says why.
     func start() {
         queue.async { [self] in
+            if ShortcutUnlock.accountLoginOnly {
+                do { try startAccountListener() }
+                catch {
+                    print("PocketSill account listener: \(error)")
+                    onListenerState?(.failed(.posix((error as? POSIXError)?.code ?? .EIO)))
+                }
+                return
+            }
             if case .closed(let why) = homeMode {
                 print("Home door unavailable: \(why).")
                 if onListenerFailed == nil { exit(1) }   // the CLI, as when its listener fails
@@ -1927,21 +1980,24 @@ enum ClientRoute: Equatable {
         var cableDevice: String?
     }
     /// `peer` nil: the plain door, which sees no key.
+    case accountLogin
     case home(OriginPolicy.Origin, peer: Peer?)
     case remote(origin: OriginPolicy.Origin, label: String, fingerprint: Data, name: String)
 
     var isRemote: Bool { if case .remote = self { return true }; return false }
     var origin: OriginPolicy.Origin {
         switch self {
+        case .accountLogin: return .loopback
         case .home(let o, _): return o
         case .remote(let o, _, _, _): return o
         }
     }
     /// The label a remote route shows on the Mac's card; nil at home.
-    var label: String? { if case .remote(_, let l, _, _) = self { return l }; return nil }
+    var label: String? { if self == .accountLogin { return "SSH" }; if case .remote(_, let l, _, _) = self { return l }; return nil }
     /// The peer's key, at either door; nil on the plain home door.
     var fingerprint: Data? {
         switch self {
+        case .accountLogin: return nil
         case .home(_, let peer): return peer?.fingerprint
         case .remote(_, _, let f, _): return f
         }
@@ -1949,6 +2005,7 @@ enum ClientRoute: Equatable {
     /// The paired name, at either door; nil on the plain home door and for an unpaired key.
     var pairedName: String? {
         switch self {
+        case .accountLogin: return nil
         case .home(_, let peer): return peer?.name
         case .remote(_, _, _, let n): return n
         }
@@ -1959,7 +2016,7 @@ enum ClientRoute: Equatable {
     var encrypted: Bool {
         switch self {
         case .home(_, let peer): return peer != nil
-        case .remote: return true
+        case .accountLogin, .remote: return true
         }
     }
 }

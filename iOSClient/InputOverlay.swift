@@ -24,6 +24,20 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// Who decides when this view holds the keyboard, told when it joins or leaves a window and when it
     /// becomes or resigns first responder (only the proxy's current view counts).
     weak var keyboardProxy: InputOverlayProxy?
+    var showAppCommands: (() -> Void)? {
+        didSet {
+            let enabled = showAppCommands != nil
+            if commandTap.isEnabled != enabled { commandTap.isEnabled = enabled }
+        }
+    }
+    private lazy var commandTap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(openAppCommands))
+        tap.numberOfTouchesRequired = 2
+        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        tap.isEnabled = false
+        return tap
+    }()
+    @objc private func openAppCommands() { showAppCommands?() }
     /// This view holds the keyboard for a hardware keyboard, not as the person's own: an empty input
     /// view, so iPadOS draws no keyboard and no shortcuts bar over the stream (`inputView`).
     private(set) var holdsForHardwareKeyboard = false
@@ -164,6 +178,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         tap.numberOfTapsRequired = 1
         tap.allowedTouchTypes = directOnly
         addGestureRecognizer(tap)
+        addGestureRecognizer(commandTap)
+        tap.require(toFail: commandTap)
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
         longPress.minimumPressDuration = TouchHold.press
@@ -2117,6 +2133,8 @@ struct InputOverlay: UIViewRepresentable {
     var readZoom: (() -> StreamZoom)? = nil
     var writeZoom: ((StreamZoom) -> Void)? = nil
 
+    var showAppCommands: (() -> Void)? = nil
+
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
         view.keyboardProxy = proxy
@@ -2125,6 +2143,7 @@ struct InputOverlay: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: InputOverlayView, context: Context) {
+        uiView.showAppCommands = showAppCommands
         uiView.videoSize = videoSize
         uiView.send = send
         uiView.setOwnPointer = setOwnPointer

@@ -142,8 +142,8 @@ final class AppModel {
                 // pairing) goes into the first Bonjour registration, and the home door speaks TLS
                 // with it. A keychain failure leaves the home door closed and remote access
                 // unavailable, not the app (docs/home-pairing-plan.md §6.1).
-                let remote = makeRemoteAccess()
-                settings.config.requirePairing = launchRequirePairing(remote)
+                let remote = ShortcutUnlock.accountLoginOnly ? nil : makeRemoteAccess()
+                if let remote { settings.config.requirePairing = launchRequirePairing(remote) }
                 // The window lists carry this Sill's version, when it has one (the bare binary's
                 // "dev" does not parse): later devices can tell which Mac to update.
                 let c = try StreamCoordinator(config: settings.config, synthetic: synthetic, appKitLoop: true, remote: remote,
@@ -166,7 +166,7 @@ final class AppModel {
                     return settings.config
                 }
                 // Not in HostConfig (it moves no listener): handed over on its own.
-                remote.setAddressName(settings.remoteAddressName)
+                remote?.setAddressName(settings.remoteAddressName)
                 settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
                 await c.start(preselect: nil, promptForPermissions: false)
                 Stats.shared.startPrinting()

@@ -540,6 +540,12 @@ extension StreamClient {
     /// a session that ran goes back to the connect screen with the words its end deserves, and a
     /// reconnect: the network row, the Direct row, then (a saved Mac) its saved addresses (§7.4).
     func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?) {
+        if MacLoginProfile.accountMode {
+            let message = goodbye?.message ?? "Mac 的屏幕共享连接已结束。"
+            accountMessage = message
+            tearDown(status: message, restartSearch: false)
+            return
+        }
         let s = session
         let goodbye = self.goodbye
         firstListDeadline?.cancel()
@@ -915,7 +921,20 @@ extension StreamClient {
     /// A sill://pair link from outside the app: shown for confirmation, never acted on by itself (a
     /// poster or a message could otherwise add a look-alike "Mac" that collects keystrokes).
     func handleOpenURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "sill" else { return }
+        if url.scheme?.lowercased() == "pocketsill" {
+            guard let target = SillLinks.destination(in: url) else {
+                shortcutError = "快捷链接需要有效的 App 名称。"
+                return
+            }
+            if MacLoginProfile.accountMode {
+                destination = target
+                UserDefaults.standard.set(url.absoluteString, forKey: "PocketSill.lastAppURL")
+                if !connected { startMacLogin(); return }
+            }
+            beginAppShortcut(target)
+            return
+        }
+        guard !MacLoginProfile.accountMode, url.scheme?.lowercased() == "sill" else { return }
         switch PairLink.parse(url.absoluteString) {
         case .success(let link):
             pendingLink = link

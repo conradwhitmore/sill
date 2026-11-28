@@ -259,7 +259,7 @@ package final class RemoteAccess {
                 // ones admitted while it was off.
                 let pairedKeys = Set(paired.compactMap(\.fingerprintData))
                 let unpaired: @Sendable (ClientRoute) -> Bool = {
-                    !$0.isRemote && $0.encrypted && !($0.fingerprint.map { pairedKeys.contains($0) } ?? false)
+                    $0 != .accountLogin && !$0.isRemote && $0.encrypted && !($0.fingerprint.map { pairedKeys.contains($0) } ?? false)
                 }
                 onCutOff?(unpaired)
                 server?.closeSessions(Goodbye.pairingRequired, matching: unpaired,
@@ -489,6 +489,7 @@ package final class RemoteAccess {
     /// (behind which its registration waited, out of `onCutOff`'s sight) is cut off before any message of
     /// it lands (security scan finding 10, the review of PR #254).
     func stillServes(_ route: ClientRoute) -> Bool {
+        if route == .accountLogin { return true }
         let fp = route.fingerprint
         let t = DoorPolicy.Trust(hasKey: fp != nil, paired: fp.map { key in paired.contains { $0.fingerprintData == key } } ?? false,
                                  requirePairing: requirePairing, remoteAccess: remoteAccess, internetAccess: internetAccess)
