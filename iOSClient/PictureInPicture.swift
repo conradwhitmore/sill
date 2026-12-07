@@ -22,6 +22,8 @@ final class PictureInPicture: NSObject {
     /// AVKit's controller, made the first time this window's picture is offered, kept while the switch is
     /// on (its content source holds this object, the playback delegate, weakly: the client holds it).
     private var controller: AVPictureInPictureController?
+    private var controllerUsesCrop = false
+    private var offeredCrop: PictureInPicturePolicy.Crop?
     /// The window's Picture in Picture over time (PictureInPicturePolicy.Lifecycle).
     private(set) var lifecycle = PictureInPicturePolicy.Lifecycle()
     var state: PictureInPicturePolicy.State { lifecycle.state }
@@ -87,9 +89,9 @@ final class PictureInPicture: NSObject {
         // First, whatever the offer: the switch turned off lets the controller go even in a window that was
         // offered nothing (another window chosen, a locked Mac's cover).
         forgetIfUnused()
+        updateSource(offering: on)
         guard on != offered else { return }
         offered = on
-        if on, controller == nil { makeController() }
         controller?.canStartPictureInPictureAutomaticallyFromInline = on
         holdSession(on || state.active)
         #if DEBUG
@@ -100,13 +102,33 @@ final class PictureInPicture: NSObject {
         forgetIfUnused()
     }
 
+    /// AVKit keeps its source layer for an active window. While inline, switch layers only when
+    /// moving between full-frame and cropped video. The cropped layer can change proportions in place.
+    private func updateSource(offering: Bool) {
+        guard Self.systemSupports, !state.active, let client else { return }
+        let preference = StreamClient.pictureInPictureCrop
+        let crop = offering && !preference.isFullFrame ? preference : nil
+        if offeredCrop != crop {
+            offeredCrop = crop
+            client.setPictureInPictureCrop(crop)
+        }
+        guard offering else { return }
+        let usesCrop = crop != nil
+        if controller == nil || controllerUsesCrop != usesCrop {
+            controller?.canStartPictureInPictureAutomaticallyFromInline = false
+            controllerUsesCrop = usesCrop
+            let view = client.displayView
+            makeController(layer: crop.map { view.attachPictureInPictureCropLayer($0) } ?? view.sampleBufferLayer)
+            controller?.canStartPictureInPictureAutomaticallyFromInline = true
+        }
+    }
+
     /// AVKit's controller on this window's display layer: no skipping, no scrubbing (a live picture). The
     /// `.playback` category it needs (AudioOutput, mixing with other audio as every engine does) is set first,
     /// at once: AVKit may judge whether Picture in Picture is possible as the controller is made.
-    private func makeController() {
-        guard Self.systemSupports, let client else { return }
+    private func makeController(layer: AVSampleBufferDisplayLayer) {
         AudioOutput.preparePictureInPictureCategory()
-        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: client.displayView.sampleBufferLayer,
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer,
                                                                playbackDelegate: self)
         let made = AVPictureInPictureController(contentSource: source)
         made.delegate = self
@@ -116,7 +138,7 @@ final class PictureInPicture: NSObject {
             let possible = c.isPictureInPicturePossible
             DispatchQueue.main.async { print("pip: possible \(possible)") }
         }
-        print("pip: controller made on the display layer")
+        print("pip: controller made for \(offeredCrop.map { "\($0.heightPercent)% above the bottom \($0.skippedBottomPercent)%" } ?? "the full picture")")
         #endif
         controller = made
     }
@@ -292,6 +314,7 @@ final class PictureInPicture: NSObject {
 
 extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        guard pictureInPictureController === controller else { return }
         event("iOS starts Picture in Picture") { $0.willStart() }
     }
 
@@ -326,6 +349,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         print("pip: failed to start: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)")
         #endif
         event("it failed to start") { $0.ended() }
+        updateSource(offering: offered)
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -336,6 +360,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         event("it stopped") { $0.ended() }
+        updateSource(offering: offered)
     }
 
     /// The window's return button: iOS brings Sill forward. The picture is Sill's own layer, still in the

@@ -10,6 +10,13 @@ struct RemoteAppScreen: View {
     @State private var commands = false
     @State private var menuOpen = false
     @State private var openKeyboardAfterSheet = false
+    @AppStorage(StreamClient.pictureInPictureKey) private var pictureInPicture = PictureInPicturePolicy.defaultOn
+    @AppStorage(StreamClient.pictureInPictureBottomPercentKey) private var bottomPercent = PictureInPicturePolicy.fullHeight
+    @AppStorage(StreamClient.pictureInPictureSkipInputKey) private var skipInputArea = false
+
+    private var pictureCrop: PictureInPicturePolicy.Crop {
+        .init(heightPercent: bottomPercent, skipInputArea: skipInputArea)
+    }
 
     var body: some View {
         GeometryReader { visible in
@@ -71,6 +78,33 @@ struct RemoteAppScreen: View {
                     commands = false
                 } label: {
                     Label(keyboardShown ? "收起键盘" : "显示键盘", systemImage: "keyboard")
+                }
+                if PictureInPicture.supported {
+                    Toggle(isOn: $pictureInPicture) {
+                        Label("画中画", systemImage: "pip")
+                    }
+                    .onChange(of: pictureInPicture) { _, _ in
+                        client.pictureInPicturePreferenceChanged()
+                    }
+                    if pictureInPicture {
+                        Toggle("跳过底部输入区（\(PictureInPicturePolicy.inputAreaPercent)%）", isOn: $skipInputArea)
+                            .onChange(of: skipInputArea) { _, _ in
+                                client.pictureInPicturePreferenceChanged()
+                            }
+                        VStack(alignment: .leading, spacing: 8) {
+                            let title = skipInputArea ? "输入区上方显示" : "画中画显示底部"
+                            LabeledContent(title, value: "\(pictureCrop.heightPercent)%")
+                            Slider(value: Binding(
+                                get: { Double(pictureCrop.heightPercent) },
+                                set: { bottomPercent = Int($0.rounded()) }
+                            ), in: Double(PictureInPicturePolicy.bottomPercentRange.lowerBound)...Double(PictureInPicturePolicy.fullHeight - pictureCrop.skippedBottomPercent), step: 1)
+                            .accessibilityLabel(title)
+                            .accessibilityValue("\(pictureCrop.heightPercent)%")
+                        }
+                        .onChange(of: bottomPercent) { _, _ in
+                            client.pictureInPicturePreferenceChanged()
+                        }
+                    }
                 }
                 let windows = client.windows.filter { $0.bundleID == client.shortcutBundleID }
                 if windows.count > 1 {

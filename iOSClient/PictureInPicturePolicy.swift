@@ -31,6 +31,30 @@ enum PictureInPicturePolicy {
     /// tried it (the plan's open question 1), since it keeps the radio, the decoder and the Mac's stream
     /// running while Sill is in the background. The one place the default is written.
     static let defaultOn = false
+    static let bottomPercentRange = 10...100
+    static var fullHeight: Int { bottomPercentRange.upperBound }
+    static let inputAreaPercent = 15
+
+    struct Crop: Equatable {
+        let heightPercent: Int
+        let skippedBottomPercent: Int
+        var isFullFrame: Bool { heightPercent == fullHeight }
+
+        init(heightPercent: Int, skipInputArea: Bool) {
+            skippedBottomPercent = skipInputArea ? inputAreaPercent : 0
+            self.heightPercent = min(max(heightPercent, bottomPercentRange.lowerBound), fullHeight - skippedBottomPercent)
+        }
+
+        // Pixel rows count from the top. Keep the requested height, up to the top of the frame.
+        func rows(frameHeight: Int) -> Range<Int> {
+            guard frameHeight > 0 else { return 0..<0 }
+            let pixelsPerPercent = Double(frameHeight) / Double(fullHeight)
+            let skipped = Int((pixelsPerPercent * Double(skippedBottomPercent)).rounded())
+            let end = frameHeight - skipped
+            let height = max(1, Int((pixelsPerPercent * Double(heightPercent)).rounded()))
+            return max(0, end - height)..<end
+        }
+    }
 
     /// Paused this long, Picture in Picture stops: nobody is watching, and a paused window must not keep a
     /// Mac streaming all night (DeviceIdlePolicy.idleLimit's ten minutes, the same thought).

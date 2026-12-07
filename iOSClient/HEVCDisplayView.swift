@@ -8,11 +8,67 @@ import StreamProtocol
 /// A UIView whose layer is an AVSampleBufferDisplayLayer, which decodes HEVC in hardware itself.
 /// No VTDecompressionSession needed for the spike.
 final class HEVCDisplayView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
-    private var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    private let displayLayer = AVSampleBufferDisplayLayer()
     /// The video layer itself, for Picture in Picture's content source (PictureInPicture): the PiP window
     /// shows what it decodes, never the sublayers above (the pointer sprite, the DEBUG readout).
     var sampleBufferLayer: AVSampleBufferDisplayLayer { displayLayer }
+
+    /// AVKit takes its cropped picture from a second layer in the same window. The full picture
+    /// sits above it while the user is in PocketSill.
+    private var cropDisplayLayer: AVSampleBufferDisplayLayer?
+    private var cropForLayout: PictureInPicturePolicy.Crop?
+    private var pictureInPictureCrop: PictureInPictureCrop?
+    private var fullPictureSuspended = false
+
+    func attachPictureInPictureCropLayer(_ crop: PictureInPicturePolicy.Crop) -> AVSampleBufferDisplayLayer {
+        cropForLayout = crop
+        if let cropDisplayLayer {
+            setNeedsLayout()
+            return cropDisplayLayer
+        }
+        let cropped = AVSampleBufferDisplayLayer()
+        cropped.videoGravity = .resizeAspect
+        cropDisplayLayer = cropped
+        placeCropLayer()
+        layer.insertSublayer(cropped, below: displayLayer)
+        return cropped
+    }
+
+    private func placeCropLayer() {
+        guard let cropDisplayLayer, let cropForLayout else { return }
+        let video = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
+        let pointsPerPercent = video.height / CGFloat(PictureInPicturePolicy.fullHeight)
+        let height = pointsPerPercent * CGFloat(cropForLayout.heightPercent)
+        let bottom = video.maxY - pointsPerPercent * CGFloat(cropForLayout.skippedBottomPercent)
+        cropDisplayLayer.frame = CGRect(x: video.minX, y: bottom - height, width: video.width, height: height)
+    }
+
+    /// Called on renderQueue after the controller chooses which layer to offer.
+    func setPictureInPictureCrop(_ crop: PictureInPicturePolicy.Crop?, layer: AVSampleBufferDisplayLayer?, requestKeyframe: @escaping () -> Void) {
+        guard let crop, let layer, let renderQueue else {
+            pictureInPictureCrop?.clear()
+            pictureInPictureCrop = nil
+            return
+        }
+        if let pictureInPictureCrop {
+            pictureInPictureCrop.setCrop(crop)
+        } else {
+            pictureInPictureCrop = PictureInPictureCrop(layer: layer, queue: renderQueue, crop: crop, requestKeyframe: requestKeyframe)
+            requestKeyframe()
+        }
+    }
+
+    func setCroppedPictureInPictureActive(_ active: Bool) {
+        let suspend = active && pictureInPictureCrop != nil
+        guard suspend != fullPictureSuspended else { return }
+        fullPictureSuspended = suspend
+        if suspend {
+            pictureInPictureCrop?.recoverDisplay()
+        } else if formatDescription != nil {
+            waitingForKeyframe = true
+            onNeedsKeyframe?()
+        }
+    }
 
     private var formatDescription: CMVideoFormatDescription?
     private var waitingForKeyframe = true
@@ -100,6 +156,8 @@ final class HEVCDisplayView: UIView {
         // before the picture, UIKit's hit test on the bar's buttons found this view at 5× (-SillHitTest).
         isUserInteractionEnabled = false
         displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
+        layer.addSublayer(displayLayer)
         layer.addSublayer(cursorLayer)
         observeLayer()
     }
@@ -136,6 +194,11 @@ final class HEVCDisplayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayLayer.frame = bounds
+        placeCropLayer()
+        CATransaction.commit()
         placeCursor()   // rotation and letterbox changes move the video rect under it
         #if DEBUG
         if let debugFrame {
@@ -324,6 +387,7 @@ final class HEVCDisplayView: UIView {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pointerVideoSize = size
+            self.setNeedsLayout()
             self.onVideoSize?(size)
             self.placeCursor()
             self.onVideoSizeForPointer?(size)
@@ -331,6 +395,7 @@ final class HEVCDisplayView: UIView {
         // Remove the last frame too: switching sources should show black until the new keyframe,
         // not the previous window frozen in place.
         displayLayer.flushAndRemoveImage()
+        pictureInPictureCrop?.clear()
     }
 
     /// Picture in Picture's pause (`on`) and play: paused, frames are dropped before they are decoded and the
@@ -340,6 +405,7 @@ final class HEVCDisplayView: UIView {
     func setFrozen(_ on: Bool) {
         guard on != frozen else { return }
         frozen = on
+        if on { pictureInPictureCrop?.resetDecoder() }
         #if DEBUG
         print("display: \(on ? "frozen: Picture in Picture is paused" : "frozen no more: waiting for a keyframe")")
         #endif
@@ -353,6 +419,7 @@ final class HEVCDisplayView: UIView {
     func blank() {
         waitingForKeyframe = true
         displayLayer.flushAndRemoveImage()
+        pictureInPictureCrop?.clear()
     }
 
     /// Session over: drop the picture and forget the format so the next Mac starts clean. (A frozen picture
@@ -365,6 +432,7 @@ final class HEVCDisplayView: UIView {
         interruptedAt = nil
         #endif
         displayLayer.flushAndRemoveImage()
+        pictureInPictureCrop?.clear()
         // The pointer's copy of the size is main-thread state; the client zeroes its own alongside.
         DispatchQueue.main.async { [weak self] in
             self?.pointerVideoSize = .zero
@@ -377,8 +445,7 @@ final class HEVCDisplayView: UIView {
         guard let desc = formatDescription, !frozen else { return }
         let resuming = waitingForKeyframe
         if waitingForKeyframe {
-            guard isKeyframe else { return }
-            waitingForKeyframe = false
+            guard isKeyframe || pictureInPictureCrop != nil else { return }
         }
 
         let count = data.count
@@ -406,6 +473,12 @@ final class HEVCDisplayView: UIView {
             first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
         }
 
+        pictureInPictureCrop?.enqueue(sample, format: desc, isKeyframe: isKeyframe)
+        guard !fullPictureSuspended else { return }
+        if resuming {
+            guard isKeyframe else { return }
+            waitingForKeyframe = false
+        }
         var lost: Error?
         #if DEBUG
         if resuming, interruptedAt != nil, keyframesToLose > 0 {     // -SillKeyframeLost
@@ -443,7 +516,7 @@ final class HEVCDisplayView: UIView {
     /// when it flushed.
     @discardableResult
     func checkLayer(_ why: String, failedToDecode: Error? = nil, droppingKeyframe: Bool = false) -> Bool {
-        guard formatDescription != nil else { return false }    // no picture yet: nothing to lose
+        guard !fullPictureSuspended, formatDescription != nil else { return false }
         let failed = displayLayer.status == .failed || displayLayer.error != nil
         let needsFlush = displayLayer.requiresFlushToResumeDecoding
         guard failed || needsFlush || failedToDecode != nil else { return false }

@@ -1224,12 +1224,40 @@ final class StreamClient: ObservableObject {
     /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (off) unless set. The device's
     /// own preference, never sent to the Mac; PictureInPictureHub reads it at each look.
     static let pictureInPictureKey = "Sill.pictureInPicture"
+    static let pictureInPictureBottomPercentKey = "Sill.pictureInPictureBottomPercent"
+    static let pictureInPictureSkipInputKey = "Sill.pictureInPictureSkipInput"
+    static var pictureInPictureCrop: PictureInPicturePolicy.Crop {
+        let defaults = UserDefaults.standard
+        let height = defaults.object(forKey: pictureInPictureBottomPercentKey) == nil
+            ? PictureInPicturePolicy.fullHeight : defaults.integer(forKey: pictureInPictureBottomPercentKey)
+        return .init(heightPercent: height, skipInputArea: defaults.bool(forKey: pictureInPictureSkipInputKey))
+    }
+
     static var pictureInPictureOn: Bool {
         // `bool(forKey:)`, not `as? Bool`: a launch argument's "1" is a string, which it reads as @AppStorage
         // does, so the switch and the rule always agree.
         let defaults = UserDefaults.standard
         return defaults.object(forKey: pictureInPictureKey) == nil ? PictureInPicturePolicy.defaultOn
             : defaults.bool(forKey: pictureInPictureKey)
+    }
+
+    /// Both controls write the same device preference. Refresh the offer as soon as it changes.
+    func pictureInPicturePreferenceChanged() {
+        noteAction()
+        PictureInPictureHub.shared.update()
+        #if DEBUG
+        print("pip: the switch \(Self.pictureInPictureOn ? "on" : "off")")
+        #endif
+    }
+
+    func setPictureInPictureCrop(_ crop: PictureInPicturePolicy.Crop?) {
+        let view = displayView
+        let layer = crop.map { view.attachPictureInPictureCropLayer($0) }
+        queue.async { [weak self] in
+            view.setPictureInPictureCrop(crop, layer: layer) { [weak self] in
+                self?.send(.keyframeRequest, payload: Data())
+            }
+        }
     }
 
     /// This session, as Picture in Picture's offer reads it (PictureInPicturePolicy.qualifies). Main thread.
@@ -1246,7 +1274,10 @@ final class StreamClient: ObservableObject {
         pictureInPictureState = new
         let frozen = PictureInPicturePolicy.frozen(new)
         let view = displayView
-        queue.async { view.setFrozen(frozen) }
+        queue.async {
+            view.setFrozen(frozen)
+            view.setCroppedPictureInPictureActive(new.active)
+        }
         sound.setPictureInPicture(new)
         runningChanged()
         let front = sceneInFront
@@ -3857,11 +3888,13 @@ final class StreamClient: ObservableObject {
         icons = [:]
         apps = []
         videoSize = .zero
-        displayView.clear()
         // Never frozen for the next session (its end stopped Picture in Picture, paused or not): on the
         // render queue, after a pause's freeze still queued there (#291).
         let view = displayView
-        queue.async { view.setFrozen(false) }
+        queue.async {
+            view.clear()
+            view.setFrozen(false)
+        }
         // Nor an interruption of its picture: the next session's starts afresh.
         keyframeRecovery = KeyframeRecovery()
         keyframeAskWork?.cancel()

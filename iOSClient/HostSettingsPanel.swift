@@ -893,12 +893,8 @@ struct HostSettingsPanel: View {
                     Text(PictureInPicturePolicy.Copy.title).foregroundStyle(Palette.text)
                 }
                 .rowFrame()
-                .onChange(of: pictureInPicture) { _, on in
-                    client.noteAction()
-                    PictureInPictureHub.shared.update()
-                    #if DEBUG
-                    print("pip: the switch \(on ? "on" : "off")")
-                    #endif
+                .onChange(of: pictureInPicture) { _, _ in
+                    client.pictureInPicturePreferenceChanged()
                 }
             }
             Footnote(text: PictureInPicturePolicy.Copy.footnote(mac: mac))
