@@ -22,6 +22,7 @@ final class PictureInPicture: NSObject {
     /// AVKit's controller, made the first time this window's picture is offered, kept while the switch is
     /// on (its content source holds this object, the playback delegate, weakly: the client holds it).
     private var controller: AVPictureInPictureController?
+    private var playbackClock: CMTimebase?
     private var controllerUsesCrop = false
     private var offeredCrop: PictureInPicturePolicy.Crop?
     /// The window's Picture in Picture over time (PictureInPicturePolicy.Lifecycle).
@@ -128,6 +129,15 @@ final class PictureInPicture: NSObject {
     /// at once: AVKit may judge whether Picture in Picture is possible as the controller is made.
     private func makeController(layer: AVSampleBufferDisplayLayer) {
         AudioOutput.preparePictureInPictureCategory()
+        // The autoplay decision uses the layer's playback rate as well as the delegate's pause
+        // state. Give the live stream a running clock before making it available to AVKit.
+        let hostClock = CMClockGetHostTimeClock()
+        var timebase: CMTimebase?
+        if CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: hostClock, timebaseOut: &timebase) == noErr {
+            layer.controlTimebase = timebase
+        }
+        playbackClock = timebase
+        updatePlaybackClock(paused: false)
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer,
                                                                playbackDelegate: self)
         let made = AVPictureInPictureController(contentSource: source)
@@ -141,6 +151,14 @@ final class PictureInPicture: NSObject {
         print("pip: controller made for \(offeredCrop.map { "\($0.heightPercent)% above the bottom \($0.skippedBottomPercent)%" } ?? "the full picture")")
         #endif
         controller = made
+        made.invalidatePlaybackState()
+    }
+
+    private func updatePlaybackClock(paused: Bool) {
+        guard let playbackClock else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        CMTimebaseSetRateAndAnchorTime(playbackClock, rate: paused ? 0 : 1,
+                                       anchorTime: now, immediateSourceTime: now)
     }
 
     /// The switch off, nothing showing and nothing offered: AVKit's controller goes (the next offer makes one
@@ -152,6 +170,7 @@ final class PictureInPicture: NSObject {
         print("pip: controller let go (the switch is off)")
         #endif
         controller = nil
+        playbackClock = nil
     }
 
     // MARK: Endings
@@ -182,6 +201,7 @@ final class PictureInPicture: NSObject {
     private func stateChanged(from old: PictureInPicturePolicy.State, why: String) {
         let now = lifecycle.state
         pausedLock.withLock { pausedForAVKit = now.paused }
+        if old.paused != now.paused { updatePlaybackClock(paused: now.paused) }
         #if DEBUG
         print("pip: \(now.active ? (now.paused ? "paused" : "playing") : "off") (\(why))")
         if !now.active { startedInFront = false }

@@ -459,7 +459,9 @@ final class HEVCDisplayView: UIView {
         }
         guard replaced == noErr else { return }
 
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
+        let isClocked = displayLayer.controlTimebase != nil
+        let presentationTime = isClocked ? CMClockGetTime(CMClockGetHostTimeClock()) : .invalid
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: presentationTime, decodeTimeStamp: .invalid)
         var size = count
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: desc, sampleCount: 1,
@@ -467,8 +469,8 @@ final class HEVCDisplayView: UIView {
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size,
                                         sampleBufferOut: &sample) == noErr, let sample else { return }
 
-        // Show each frame as soon as it decodes instead of scheduling by timestamp.
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
+        // Only the PiP source has a playback clock. An unclocked frame is shown on decode.
+        if !isClocked, let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
            let first = attachments.firstObject as? NSMutableDictionary {
             first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
         }
