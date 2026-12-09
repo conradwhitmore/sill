@@ -239,6 +239,8 @@ package final class StreamCoordinator {
     /// The app of the window `select` last resolved, so the sound still finds it while a regular-mode
     /// window streams on off the catalog's list (`windowsChanged`'s looks, issue #57; `audioKey`).
     private var focusReports: [ObjectIdentifier: UUID] = [:]
+    private var tapAppWasFrontmost: [ObjectIdentifier: Bool] = [:]
+    private var lastFocusedElement: (pid: pid_t, element: AXUIElement)?
     private var streamedPID: (window: CGWindowID, pid: pid_t)?
     /// Each connection's kind 17 changes of the last second (applied or refused), and when its
     /// "ignored" line was last printed: `settingsPerSecond` a second, one line a second at most.
@@ -629,6 +631,8 @@ package final class StreamCoordinator {
                 self.keyframeRequestAt[id] = nil
                 self.viewportRefusedLineAt[id] = nil
                 self.routes[id] = nil
+                self.focusReports[id] = nil
+                self.tapAppWasFrontmost[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.appsAndIconsSent.remove(id)
@@ -2341,7 +2345,18 @@ package final class StreamCoordinator {
         }
         if case .window(let id) = active, let source = streamedPID, source.window == id,
            !lockReading.locked, routes.values.contains(.accountLogin) {
-            Task.detached { AppTextFocusReader.prepare(in: source.pid) }
+            lastFocusedElement = nil
+            Task { @MainActor [weak self] in
+                let focused = await Task.detached {
+                    AppTextFocusReader.prepare(in: source.pid)
+                    return AppTextFocusReader.focusedElement(in: source.pid)
+                }.value
+                guard let self, self.active == .window(id), self.streamedPID?.pid == source.pid,
+                      self.lastFocusedElement == nil, let focused else { return }
+                self.lastFocusedElement = (source.pid, focused)
+            }
+        } else {
+            lastFocusedElement = nil
         }
         broadcastList()
         // Mid-switch requests (a viewport, the last client leaving) are applied by the defer.
@@ -2599,6 +2614,10 @@ package final class StreamCoordinator {
     private static let activationTimeout: TimeInterval = 0.6
 
     private func deliver(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+        if case .pointer(.leftDown, _, _) = event, routes[device] == .accountLogin,
+           let source = streamedPID, active == .window(source.window) {
+            tapAppWasFrontmost[device] = (NSWorkspace.shared.frontmostApplication?.processIdentifier == source.pid)
+        }
         // Queue while holding, and while anything is still queued, so order is never inverted.
         if !heldInput.isEmpty || CFAbsoluteTimeGetCurrent() < holdUntil { heldInput.append(.input(event, rect, device)); return }
         logClick(event, in: rect)
@@ -2611,6 +2630,9 @@ package final class StreamCoordinator {
               !lockReading.locked, let source = streamedPID, active == .window(source.window) else { return }
         let tap = UUID()
         let point = InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
+        let wasFrontmost = tapAppWasFrontmost.removeValue(forKey: device)
+            ?? (NSWorkspace.shared.frontmostApplication?.processIdentifier == source.pid)
+        let previousFocused = (lastFocusedElement?.pid == source.pid) ? lastFocusedElement?.element : nil
         focusReports[device] = tap
         Task { @MainActor [weak self] in
             // The posted click is consumed by the target application's run loop.
@@ -2622,19 +2644,34 @@ package final class StreamCoordinator {
             }
             defer { if self.focusReports[device] == tap { self.focusReports[device] = nil } }
             guard isCurrent() else { return }
-            var editable = await Task.detached { AppTextFocusReader.focusedEditor(in: source.pid, at: point) }.value
+            var inspection = await Task.detached {
+                AppTextFocusReader.inspect(in: source.pid, at: point, previousFocused: previousFocused,
+                                           wasFrontmost: wasFrontmost, isFinalAttempt: false)
+            }.value
             // A cold web renderer can take a moment to publish its first focused element.
-            if editable == nil {
+            if inspection.editable == nil {
                 guard isCurrent() else { return }
                 await Task.detached { AppTextFocusReader.prepare(in: source.pid) }.value
-                for delay in [200, 400, 800] {
+                let delays = [200, 400, 800]
+                for (index, delay) in delays.enumerated() {
                     try? await Task.sleep(for: .milliseconds(delay))
                     guard isCurrent() else { return }
-                    editable = await Task.detached { AppTextFocusReader.focusedEditor(in: source.pid, at: point) }.value
-                    if editable != nil { break }
+                    let isFinal = index == delays.count - 1
+                    inspection = await Task.detached {
+                        AppTextFocusReader.inspect(in: source.pid, at: point, previousFocused: previousFocused,
+                                                   wasFrontmost: wasFrontmost, isFinalAttempt: isFinal)
+                    }.value
+                    if inspection.editable != nil { break }
                 }
             }
-            guard isCurrent(), let connection = self.connections[device], let editable else { return }
+            guard isCurrent() else { return }
+            if let focusedElement = inspection.focusedElement {
+                self.lastFocusedElement = (source.pid, focusedElement)
+            } else if inspection.focusedNoValue {
+                self.lastFocusedElement = nil
+            }
+            print("TextFocus (\(Int(point.x)),\(Int(point.y))) pid=\(source.pid): \(inspection.summary)")
+            guard let connection = self.connections[device], let editable = inspection.editable else { return }
             let state = AppTextFocus(window: source.window, editable: editable, tap: tap)
             self.server.send(StreamMessage(kind: .appTextFocus, timestamp: Date().timeIntervalSince1970,
                                            isKeyframe: false, payload: Wire.encode(state)), to: connection)
