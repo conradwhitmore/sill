@@ -26,6 +26,7 @@ final class WindowSizer {
     struct Fit {
         let placement: Placement
         let after: CGRect
+        let asked: CGSize
         var before: CGRect { placement.originalFrame }
     }
 
@@ -66,7 +67,19 @@ final class WindowSizer {
             return nil
         case .fitted(let before, let after, let timedOut):
             if timedOut { print("Window sizing: \(windows.name(p)) did not answer the size in time; if it takes it later, it still goes back.") }
-            return Fit(placement: p.homed(at: before), after: after)
+            let first = Fit(placement: p.homed(at: before), after: after, asked: size)
+            guard !timedOut,
+                  after.width > size.width + WindowRestore.tolerance || after.height > size.height + WindowRestore.tolerance,
+                  let correction = VirtualDisplaySize.aspectSize(wanted: size, accepted: after.size),
+                  !WindowRestore.same(correction, after.size),
+                  let area = windows.visibleArea(around: before), correction.width <= area.width, correction.height <= area.height
+            else { return first }
+
+            // An app can clamp one side to its minimum. Grow the other side once to match the
+            // client's aspect when that size fits on the window's own display.
+            guard case .fitted(_, let corrected, _) = WindowRestore.fit(p, to: correction, fallback: after, on: &windows)
+            else { return first }
+            return Fit(placement: first.placement, after: corrected, asked: correction)
         }
     }
 

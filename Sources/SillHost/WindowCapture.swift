@@ -11,6 +11,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
     var onStopped: ((Error) -> Void)?
 
+    struct WindowCrop {
+        let window: SCWindow
+        let rect: CGRect
+    }
+
+    // Read and written only on the sample queue, during a staged stream's startup.
+    private var inspectingStartup = false
+    private var sawBlankFrame = false
+
     /// `showsCursor`: draw the Mac cursor into the frames. The host passes false: the client draws
     /// the pointer itself (with the Mac's current shape, sent separately), so the video never
     /// carries a round-trip-late cursor. Never change this on a running stream:
@@ -29,21 +38,53 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// buffer's top-left with one black column or row past it (`CaptureScale.windowPixels`).
     /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
-               scaleWords: String? = nil) async throws {
-        let config = SCStreamConfiguration()
-        config.width = width
-        config.height = height
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        config.queueDepth = 5   // headroom: a wedged encoder may keep one buffer forever
-        config.showsCursor = showsCursor
-        config.colorSpaceName = CGColorSpace.sRGB
-        if let sourceRect {
-            config.sourceRect = sourceRect
-            config.ignoreShadowsDisplay = true                 // the crop is the window's frame; its shadow would be clipped anyway
-            config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
+               scaleWords: String? = nil, alternate: WindowCrop? = nil) async throws {
+        func configuration(crop: CGRect?) -> SCStreamConfiguration {
+            let config = SCStreamConfiguration()
+            config.width = width
+            config.height = height
+            config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+            config.queueDepth = 5   // headroom: a wedged encoder may keep one buffer forever
+            config.showsCursor = showsCursor
+            config.colorSpaceName = CGColorSpace.sRGB
+            if let crop {
+                config.sourceRect = crop
+                config.ignoreShadowsDisplay = true                 // the crop is the window's frame; its shadow would be clipped anyway
+                config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
+            }
+            return config
         }
 
+        queue.sync {
+            inspectingStartup = alternate != nil
+            sawBlankFrame = false
+        }
+        let started = try await begin(filter, configuration(crop: sourceRect))
+        let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
+        print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
+              + crop + (scaleWords.map { ", " + $0 } ?? ""))
+        guard let alternate else { return }
+        defer { queue.sync { inspectingStartup = false } }
+        // A static window can produce only one complete frame. Inspect what the live stream
+        // actually sent: a screenshot of the same display can look correct while SCStream is black.
+        for _ in 0..<12 {
+            if !queue.sync(execute: { inspectingStartup }) { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard self.stream === started, queue.sync(execute: { inspectingStartup && sawBlankFrame }) else { return }
+        let windowFilter = SCContentFilter(desktopIndependentWindow: alternate.window)
+        let windowConfig = configuration(crop: alternate.rect)
+        windowConfig.ignoreShadowsSingleWindow = true
+        guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: windowFilter, configuration: windowConfig),
+              let pixels = CMSampleBufferGetImageBuffer(sample), Self.looksBlank(pixels) == false,
+              self.stream === started, queue.sync(execute: { inspectingStartup }) else { return }
+        print("Staged display stream is black but window \(alternate.window.windowID) has content; capturing that window on the stage.")
+        await stop()
+        _ = try await begin(windowFilter, windowConfig)
+    }
+
+    private func begin(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async throws -> SCStream {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         // Register before starting: a stop error that arrives during start must not be swallowed
@@ -56,9 +97,23 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             if self.stream === stream { self.stream = nil }
             throw error
         }
-        let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
-        print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
-              + crop + (scaleWords.map { ", " + $0 } ?? ""))
+        return stream
+    }
+
+    /// Both inputs use 420f. A sparse luma check only triggers the independent window comparison.
+    private static func looksBlank(_ pixels: CVPixelBuffer) -> Bool? {
+        guard CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+              CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard let plane = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return nil }
+        let luma = plane.assumingMemoryBound(to: UInt8.self)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+        let width = CVPixelBufferGetWidthOfPlane(pixels, 0)
+        let height = CVPixelBufferGetHeightOfPlane(pixels, 0)
+        for y in stride(from: 0, to: height, by: max(1, height / 64)) {
+            for x in stride(from: 0, to: width, by: max(1, width / 64)) where luma[y * row + x] > 16 { return false }
+        }
+        return true
     }
 
     private var framesSeen = 0
@@ -84,6 +139,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // .idle frames (nothing changed) are skipped, which is what we want.
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
+        if inspectingStartup {
+            sawBlankFrame = Self.looksBlank(pixelBuffer) == true
+            inspectingStartup = sawBlankFrame
+        }
         Stats.shared.bump("cap.complete")
         framesSeen += 1
         if framesSeen == 1 { print("Capture: first frame \(CVPixelBufferGetWidth(pixelBuffer))×\(CVPixelBufferGetHeight(pixelBuffer))") }

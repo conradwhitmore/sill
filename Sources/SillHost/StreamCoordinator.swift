@@ -1849,10 +1849,14 @@ package final class StreamCoordinator {
         guard !shuttingDown, let v = viewport, let textScale = v.scale, textScale > 0, v.width > 0, v.height > 0 else { return nil }
         let target = CGSize(width: (v.width / textScale).rounded(), height: (v.height / textScale).rounded())
         let current = Self.liveBounds(of: window.windowID)?.size ?? window.frame.size
-        if abs(current.width - target.width) <= 2, abs(current.height - target.height) <= 2 { return nil }
+        if WindowRestore.same(current, target) || fits.record(window.windowID)?.matchesAspectFit(target: target, current: current) == true {
+            return nil
+        }
         guard let fit = sizer.resize(window: window, to: target) else { return nil }
-        fits.fitted(window.windowID, handle: fit.placement, before: fit.before, after: fit.after, asked: target)
         let actual = fit.after.size
+        let corrected = fit.asked != target && WindowRestore.same(actual, fit.asked)
+        fits.fitted(window.windowID, handle: fit.placement, before: fit.before, after: fit.after, asked: fit.asked,
+                    aspectFitTarget: corrected ? target : nil)
         // Asked again for a size the app already refused (its minimum): nothing moved.
         guard abs(actual.width - current.width) >= 1 || abs(actual.height - current.height) >= 1 else { return nil }
         Stats.shared.bump("win.resized")
@@ -2220,7 +2224,7 @@ package final class StreamCoordinator {
                 // Fit the window to the client's panel before capture starts, so the stream comes up
                 // at the new size instead of restarting once the catalog notices. `w` is a snapshot
                 // with the old frame; the window server has the new one.
-                if acts, let resized = fitToViewport(w) { size = Self.liveBounds(of: id)?.size ?? resized }
+                if acts, let resized = fitToViewport(w) { size = resized }
                 describe = "\(w.owningApplication?.applicationName ?? "?") — \(w.title ?? "")\(useSoftwareEncoder ? " (software encoder)" : "")"
             }
             if sourceRect == nil {
@@ -2297,7 +2301,8 @@ package final class StreamCoordinator {
 
         do {
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
-                                    width: width, height: height, describe: describe, title: title, kind: kind, picture: picture)
+                                    width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
+                                    stagedWindow: sourceRect == nil ? nil : picked)
         } catch {
             // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
             if virtualDisplay, stage.isStaged, let w = picked {
@@ -2492,7 +2497,8 @@ package final class StreamCoordinator {
     /// the Mac reads locked; the placeholder's (a locked Mac's black still, `StillCapture`) always go.
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
-                               title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture) async throws {
+                               title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
+                               stagedWindow: SCWindow? = nil) async throws {
         let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
@@ -2526,8 +2532,14 @@ package final class StreamCoordinator {
             stillCapture.start(width: width, height: height)
         } else if let filter {
             capture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            // The virtual display crop and input use display coordinates. Independent capture
+            // needs the same visible rectangle relative to the actual, already moved window.
+            var alternate: WindowCapture.WindowCrop?
+            if let stagedWindow, let crop = stage.captureRectOnScreen, let live = Self.liveBounds(of: stagedWindow.windowID) {
+                alternate = .init(window: stagedWindow, rect: crop.offsetBy(dx: -live.minX, dy: -live.minY))
+            }
             try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale))
+                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), alternate: alternate)
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             syntheticCapture.start(width: width, height: height, fps: fps)

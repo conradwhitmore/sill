@@ -49,6 +49,17 @@ let Sz = S(800, 500)                  // what the device's panel asks for
 let Sf = R(100, 100, 800, 500)        // where Sill left it
 let first = WindowRestore.fitted(nil, before: O, after: Sf, asked: Sz)
 eq(first, WindowRestore.Record(original: O, set: Sf, asked: Sz, moved: false), "fitted: the first records where it was")
+do {
+    var ledger = WindowRestore.Ledger<Int>()
+    let target = S(420, 912)
+    let corrected = R(100, 25, 480, 1043)
+    ledger.fitted(1, handle: 1, before: O, after: corrected, asked: corrected.size, aspectFitTarget: target)
+    let record = ledger.record(1)
+    eq(record?.matchesAspectFit(target: target, current: corrected.size), true, "aspect fit: reuse the corrected window on a capture restart")
+    eq(record?.matchesAspectFit(target: S(440, 956), current: corrected.size), false, "aspect fit: a changed viewport gets a new fit")
+    eq(record?.matchesAspectFit(target: target, current: S(480, 912)), false, "aspect fit: a resized window gets a new fit")
+    eq(record?.original, O, "aspect fit: the original frame is kept for restore")
+}
 let refit = WindowRestore.fitted(first, before: Sf, after: R(100, 100, 500, 800), asked: S(500, 800))
 eq(refit, WindowRestore.Record(original: O, set: R(100, 100, 500, 800), asked: S(500, 800), moved: false),
    "fitted: a rotation keeps the original, takes the new frame and size asked")

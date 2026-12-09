@@ -35,6 +35,14 @@ enum WindowRestore {
         /// The window was away from where Sill left it when Sill fitted it again (the person at the
         /// Mac moved it, or its app did; `movedSince`): from then on it keeps its place when it goes back.
         var moved: Bool
+        /// The original viewport target for a completed aspect correction. Reusing it avoids
+        /// shrinking back to the app's minimum and growing again on each capture restart.
+        var aspectFitTarget: CGSize? = nil
+
+        func matchesAspectFit(target: CGSize, current: CGSize) -> Bool {
+            guard let aspectFitTarget else { return false }
+            return same(target, aspectFitTarget) && same(current, set.size)
+        }
     }
 
     /// A fit: Sill resized the window from `before` and the app took `after`, asked for `asked`. The
@@ -313,10 +321,12 @@ enum WindowRestore {
         func record(_ id: CGWindowID) -> Record? { entries[id]?.record }
 
         /// A fit of window `id` (see `WindowRestore.fitted`).
-        mutating func fitted(_ id: CGWindowID, handle: Handle, before: CGRect, after: CGRect, asked: CGSize) {
+        mutating func fitted(_ id: CGWindowID, handle: Handle, before: CGRect, after: CGRect, asked: CGSize,
+                             aspectFitTarget: CGSize? = nil) {
             let old = entries[id]
-            entries[id] = Entry(record: WindowRestore.fitted(old?.record, before: before, after: after, asked: asked),
-                                handle: old?.handle ?? handle)
+            var record = WindowRestore.fitted(old?.record, before: before, after: after, asked: asked)
+            record.aspectFitTarget = aspectFitTarget
+            entries[id] = Entry(record: record, handle: old?.handle ?? handle)
         }
 
         /// The windows that stop streaming when `keep` streams next (nil: none streams), taken out
