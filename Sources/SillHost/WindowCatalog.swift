@@ -231,6 +231,10 @@ final class WindowCatalog {
 
     func window(id: UInt32) -> SCWindow? { windows.first { $0.windowID == id } }
 
+    func display(containing frame: CGRect) -> SCDisplay? {
+        lookedDisplays.first { $0.frame.contains(frame) }
+    }
+
     /// `window(id:)`, else one look at every window the system knows (on-screen or not). The
     /// coordinator uses it for the staged window, whose SCWindow must be fresh after the move: the
     /// probe refetched too before capturing on the virtual display. Never one of Sill's own

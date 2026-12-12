@@ -124,6 +124,11 @@ package final class StreamCoordinator {
     /// test pattern. Set with `active` as a pipeline starts (`startPipeline`); the injector lands
     /// input on that display's last pixel row and column at most (InputLanding).
     private var streamDisplayScale: CGFloat?
+    /// A regular window captured in display coordinates, which must be recropped after a move.
+    private var displayBoundWindowFrame: CGRect?
+    /// A regular window can finish moving onto a display after its independent stream has started.
+    private var waitingForWindowDisplay = false
+    private var regularFitRequest: CGSize?
     /// Hardware HEVC normally. When a hardware session stops returning frames, or the launch probe
     /// gets no answer, the stream runs on the software encoder at 1x (Standard: half the scale each
     /// way on a Retina display, the hardware's own on a 1x one) and up to 60 fps, slow but alive
@@ -1788,9 +1793,16 @@ package final class StreamCoordinator {
             // The catalog only refreshes every 2 s, so ask the window server for live bounds —
             // but cache them briefly, or a 120 Hz Pencil drag hits it on every single event.
             let now = CFAbsoluteTimeGetCurrent()
-            if let cached = rectCache, cached.id == id, now - cached.at < 0.1 { return cached.rect }
-            guard let rect = Self.liveBounds(of: id) ?? catalog.window(id: id)?.frame else { return nil }
-            rectCache = (id, rect, now)
+            let rect: CGRect
+            if let cached = rectCache, cached.id == id, now - cached.at < 0.1 {
+                rect = cached.rect
+            } else {
+                guard let live = Self.liveBounds(of: id) ?? catalog.window(id: id)?.frame else { return nil }
+                rect = live
+                rectCache = (id, rect, now)
+            }
+            // Until the crop follows a move, the image can show just a slice of the old position.
+            if let displayBoundWindowFrame, displayBoundWindowFrame != rect { return nil }
             return rect
         }
     }
@@ -1842,32 +1854,78 @@ package final class StreamCoordinator {
 
     // MARK: Fitting the window to the client
 
-    /// Resizes the streamed window to the client's panel at its text scale, if one is set and the
-    /// window is not already there. Returns the size the window actually took, or nil if nothing
-    /// changed. Mac points throughout: the panel in device points divided by the scale (device
-    /// points per Mac point). Scale nil means leave the window alone, and so is a window in full
-    /// screen (WindowRestore.fit). Every resize the app took, or left unanswered (a busy app may take
-    /// it later), is a fit for `fits`: the window goes back to its own frame when it stops streaming
-    /// (`restoreFits`, issue #57). None once the host is shutting down: nothing would put it back.
-    private func fitToViewport(_ window: SCWindow) -> CGSize? {
+    private static let appFitSizesKey = "PocketSill.appFitSizes"
+
+    private func appFitKey(for window: SCWindow, target: CGSize) -> String? {
+        guard let bundleID = window.owningApplication?.bundleIdentifier, !bundleID.isEmpty else { return nil }
+        return "\(bundleID)/\(Int(target.width))x\(Int(target.height))"
+    }
+
+    private func rememberedFitSize(for window: SCWindow, target: CGSize, frame: CGRect) -> CGSize? {
+        guard let key = appFitKey(for: window, target: target),
+              let saved = UserDefaults.standard.dictionary(forKey: Self.appFitSizesKey)?[key] as? [Double],
+              saved.count == 2, let area = WindowSizer.visibleArea(around: frame),
+              saved[0] > 0, saved[0] <= area.width, saved[1] > 0, saved[1] <= area.height else { return nil }
+        return CGSize(width: saved[0], height: saved[1])
+    }
+
+    private func rememberFitSize(_ size: CGSize, for window: SCWindow, target: CGSize) {
+        guard let key = appFitKey(for: window, target: target),
+              !WindowRestore.same(size, target), size.width >= target.width - WindowRestore.tolerance,
+              size.height >= target.height - WindowRestore.tolerance,
+              abs(size.height - target.height * size.width / target.width) <= WindowRestore.tolerance else { return }
+        var saved = UserDefaults.standard.dictionary(forKey: Self.appFitSizesKey) ?? [:]
+        let dimensions = [Double(size.width), Double(size.height)]
+        guard saved[key] as? [Double] != dimensions else { return }
+        saved[key] = dimensions
+        UserDefaults.standard.set(saved, forKey: Self.appFitSizesKey)
+    }
+
+    /// The requested window size in Mac points, if this device wants the host to fit it.
+    private var requestedFitSize: CGSize? {
         guard !shuttingDown, let v = viewport, let textScale = v.scale, textScale > 0, v.width > 0, v.height > 0 else { return nil }
-        let target = CGSize(width: (v.width / textScale).rounded(), height: (v.height / textScale).rounded())
-        let current = Self.liveBounds(of: window.windowID)?.size ?? window.frame.size
-        if WindowRestore.same(current, target) || fits.record(window.windowID)?.matchesAspectFit(target: target, current: current) == true {
-            return nil
-        }
-        guard let fit = sizer.resize(window: window, to: target) else { return nil }
+        return CGSize(width: (v.width / textScale).rounded(), height: (v.height / textScale).rounded())
+    }
+
+    private func viewportFitTarget(for window: SCWindow) -> CGSize? {
+        guard let target = requestedFitSize else { return nil }
+        let frame = Self.liveBounds(of: window.windowID) ?? window.frame
+        let current = frame.size
+        if WindowRestore.same(current, target) { return nil }
+        if let remembered = rememberedFitSize(for: window, target: target, frame: frame),
+           WindowRestore.same(current, remembered) { return nil }
+        if let last = fits.record(window.windowID), WindowRestore.same(current, last.set.size),
+           WindowRestore.same(target, last.asked) || last.matchesAspectFit(target: target, current: current) { return nil }
+        return target
+    }
+
+    /// Record each write immediately so the original frame can still be restored while settling.
+    private func fitToViewport(_ window: SCWindow, target: CGSize) async -> CGRect? {
+        let id = window.windowID
+        let frame = Self.liveBounds(of: id) ?? window.frame
+        let initialSize = rememberedFitSize(for: window, target: target, frame: frame) ?? target
+        var wroteFit = false
+        guard let fit = await sizer.resize(window: window, to: initialSize, canContinue: {
+            self.lockAllowed.actsOnWindows && self.requestedFitSize == target
+        }, didWrite: { step in
+            if wroteFit {
+                self.fits.updateFit(id, at: step.after, asked: step.asked)
+            } else {
+                self.fits.fitted(id, handle: step.placement, before: step.before, after: step.after, asked: step.asked)
+                wroteFit = true
+            }
+        }) else { return nil }
         let actual = fit.after.size
         let corrected = fit.asked != target && WindowRestore.same(actual, fit.asked)
-        fits.fitted(window.windowID, handle: fit.placement, before: fit.before, after: fit.after, asked: fit.asked,
-                    aspectFitTarget: corrected ? target : nil)
-        // Asked again for a size the app already refused (its minimum): nothing moved.
-        guard abs(actual.width - current.width) >= 1 || abs(actual.height - current.height) >= 1 else { return nil }
-        Stats.shared.bump("win.resized")
-        // ViewportBounds.whole prints as Int() did, without its trap (finding 4: 1e300 points got here).
-        print("Resized \(window.owningApplication?.applicationName ?? "?") to \(ViewportBounds.whole(actual)) pt "
-              + "(asked \(ViewportBounds.whole(target)) for a \(ViewportBounds.whole(CGSize(width: v.width, height: v.height))) panel at \(textScale)×)")
-        return actual
+        fits.updateFit(id, at: fit.after, asked: fit.asked, aspectFitTarget: corrected ? target : nil)
+        if requestedFitSize == target, lockAllowed.actsOnWindows {
+            rememberFitSize(actual, for: window, target: target)
+        }
+        if !WindowRestore.same(actual, fit.before.size) {
+            Stats.shared.bump("win.resized")
+            print("Resized \(window.owningApplication?.applicationName ?? "?") to \(ViewportBounds.whole(actual)) pt (viewport \(ViewportBounds.whole(target)), first request \(ViewportBounds.whole(initialSize)))")
+        }
+        return fit.after
     }
 
     /// A device's viewport refused (ViewportBounds; `why` its words, or that it does not decode):
@@ -1883,11 +1941,11 @@ package final class StreamCoordinator {
         print("Viewport from \(deviceName(connection)) refused: \(why)")
     }
 
-    /// A new viewport while a window streams. The encoder is fixed to the old size, but the
-    /// catalog's resize check (`windowsChanged`) already restarts the pipeline when the window's
-    /// size changes; refreshing now just saves waiting up to two seconds for its next poll.
+    /// A new viewport while a window streams. Let the switch finish the window fit before
+    /// starting another capture, keeping intermediate resize frames off the client.
     /// The desktop and nothing-streaming ignore viewports.
     private func applyViewportToActiveWindow() async {
+        if switching { viewportArrivedWhileSwitching = true; return }
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps { await select(active); return }
@@ -1907,8 +1965,9 @@ package final class StreamCoordinator {
         }
         // A locked Mac sizes no window (LockPolicy): the one streaming at the lock gives way to the placeholder.
         // Nor does the off-console view (Accessibility acts in a session nobody at the device can use).
-        guard case .window(let id) = active, lockAllowed.actsOnWindows, let w = catalog.window(id: id) else { return }
-        if fitToViewport(w) != nil { await catalog.refreshWindows() }
+        guard case .window(let id) = active, lockAllowed.actsOnWindows, let w = catalog.window(id: id),
+              let target = viewportFitTarget(for: w), target != regularFitRequest else { return }
+        await select(.window(id))
     }
 
     /// `--virtual-display`: how big the window should be on the virtual display and how big the
@@ -2039,6 +2098,9 @@ package final class StreamCoordinator {
         capture.onFrame = nil; syntheticCapture.onFrame = nil; stillCapture.onFrame = nil
         placeholderStreams = false
         rectCache = nil
+        displayBoundWindowFrame = nil
+        waitingForWindowDisplay = false
+        regularFitRequest = nil
         // Input held for the old source must not replay into the new one, but what acts on the whole
         // Mac still goes, in order: a gesture's chord held behind it, and the up of a key or a button
         // the Mac has down (DroppedInput: a modifier left down makes the next click a ⌘-click, a
@@ -2137,6 +2199,7 @@ package final class StreamCoordinator {
 
         var filter: SCContentFilter?     // nil only for the synthetic test pattern
         var sourceRect: CGRect? = nil    // set only when the window streams from the virtual display
+        var regularFrame: CGRect?
         var picked: SCWindow?            // the resolved window, for the fallback after a failed start
         // The source's display's own pixel scale (CaptureScale): its filter's, the virtual display's
         // for a staged window, none for the test pattern. The capture runs at the knob held to it.
@@ -2174,7 +2237,7 @@ package final class StreamCoordinator {
             listedFullScreen = WindowRestore.coversDisplay(w.frame, WindowSizer.displayFrames()) ? id : nil
             streamedPID = w.owningApplication.map { (window: id, pid: $0.processID) }
             title = Self.menuTitle(for: w)
-            var size = w.frame.size
+            var size = Self.liveBounds(of: id)?.size ?? w.frame.size
             if virtualDisplay, stage.disabledReason == nil, lockAllowed.virtualDisplay {
                 let want = wantedStage(for: w)
                 // A window Sill sized in regular mode (the virtual display turned on while it
@@ -2228,7 +2291,16 @@ package final class StreamCoordinator {
                 // Fit the window to the client's panel before capture starts, so the stream comes up
                 // at the new size instead of restarting once the catalog notices. `w` is a snapshot
                 // with the old frame; the window server has the new one.
-                if acts, let resized = fitToViewport(w) { size = resized }
+                var fitted: CGRect?
+                while lockAllowed.actsOnWindows, let target = viewportFitTarget(for: w) {
+                    regularFitRequest = target
+                    fitted = await fitToViewport(w, target: target)
+                    if requestedFitSize == target { break }
+                    fitted = nil
+                }
+                let frame = fitted ?? Self.liveBounds(of: id) ?? w.frame
+                regularFrame = frame
+                size = frame.size
                 describe = "\(w.owningApplication?.applicationName ?? "?") — \(w.title ?? "")\(useSoftwareEncoder ? " (software encoder)" : "")"
             }
             if sourceRect == nil {
@@ -2294,6 +2366,7 @@ package final class StreamCoordinator {
 
         // Locked while this switch was under way (the gate set during its awaits): no frame of a window
         // goes out (`lockedMidSwitch`), and the display gives way to the placeholder (LockPolicy).
+        guard !shuttingDown else { active = .none; return }
         if case .window = source, !lockAllowed.windows { await lockedMidSwitch(source); return }
         if picture == .display, !lockAllowed.display {
             filter = nil; displayScale = nil
@@ -2306,7 +2379,8 @@ package final class StreamCoordinator {
         do {
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale,
                                     width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
-                                    stagedWindow: sourceRect == nil ? nil : picked)
+                                    windowFrame: regularFrame,
+                                    window: picked)
         } catch {
             // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
             if virtualDisplay, stage.isStaged, let w = picked {
@@ -2323,7 +2397,8 @@ package final class StreamCoordinator {
                 do {
                     try await startPipeline(source: source, filter: windowFilter, sourceRect: nil, displayScale: windowScale,
                                             width: pixels.width, height: pixels.height,
-                                            describe: fallback, title: title, kind: kind, picture: .window)
+                                            describe: fallback, title: title, kind: kind, picture: .window,
+                                            windowFrame: w.frame, window: w)
                 } catch {
                     print("Could not start streaming \(fallback): \(error)")
                     active = .none
@@ -2513,7 +2588,7 @@ package final class StreamCoordinator {
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
-                               stagedWindow: SCWindow? = nil) async throws {
+                               windowFrame: CGRect? = nil, window: SCWindow? = nil) async throws {
         let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
@@ -2550,11 +2625,41 @@ package final class StreamCoordinator {
             // The virtual display crop and input use display coordinates. Independent capture
             // needs the same visible rectangle relative to the actual, already moved window.
             var alternate: WindowCapture.WindowCrop?
-            if let stagedWindow, let crop = stage.captureRectOnScreen, let live = Self.liveBounds(of: stagedWindow.windowID) {
-                alternate = .init(window: stagedWindow, rect: crop.offsetBy(dx: -live.minX, dy: -live.minY))
+            if sourceRect != nil, let window, let crop = stage.captureRectOnScreen, let live = Self.liveBounds(of: window.windowID) {
+                alternate = .init(window: window, rect: crop.offsetBy(dx: -live.minX, dy: -live.minY))
             }
-            try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), alternate: alternate)
+            let scaleWords = CaptureScale.words(knob: captureScale, displayScale: displayScale)
+            let windowSize = windowFrame?.size
+            let regularWindow = sourceRect == nil && lockAllowed.actsOnWindows ? window : nil
+            let regularFrame = regularWindow == nil ? nil : windowFrame
+            let containingDisplay = regularFrame.flatMap { catalog.display(containing: $0) }
+            waitingForWindowDisplay = regularWindow != nil && containingDisplay == nil
+            if let window = regularWindow, let frame = regularFrame, let display = containingDisplay {
+                // An independent filter anchors its crop to the composite. A menu extending left
+                // or upward moves that origin. A display-bound filter fixes the origin and only
+                // includes the selected window and the child windows ScreenCaptureKit associates with it.
+                let scoped = SCContentFilter(display: display, including: [window])
+                let crop = frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                let fallback = WindowCapture.WindowCrop(window: window, rect: CGRect(origin: .zero, size: frame.size))
+                do {
+                    let keptDisplayCrop = try await capture.start(filter: scoped, width: width, height: height, fps: fps,
+                                                                  showsCursor: false, sourceRect: crop, scaleWords: scaleWords,
+                                                                  alternate: fallback)
+                    if keptDisplayCrop { displayBoundWindowFrame = frame }
+                } catch {
+                    await capture.stop()
+                    try Task.checkCancellation()
+                    print("Could not capture window \(window.windowID) in display coordinates: \(error). Using independent window capture.")
+                    try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false,
+                                            windowSize: windowSize, scaleWords: scaleWords)
+                }
+            } else {
+                if waitingForWindowDisplay, let regularFrame {
+                    print("No display contains window bounds \(regularFrame); using independent window capture until it is on a display.")
+                }
+                try await capture.start(filter: filter, width: width, height: height, fps: fps, showsCursor: false,
+                                        sourceRect: sourceRect, windowSize: windowSize, scaleWords: scaleWords, alternate: alternate)
+            }
         } else {
             syntheticCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             syntheticCapture.start(width: width, height: height, fps: fps)
@@ -3010,12 +3115,10 @@ package final class StreamCoordinator {
         menus.setTarget(menuTarget())
     }
 
-    /// Every catalog poll (2 s) while a device is connected: the menus, and a window streaming in
-    /// regular mode that moved onto a display of another scale. That keeps its size in points, so the
-    /// list does not change and `windowsChanged` never hears of it, and its capture would go on at the
-    /// old display's scale (from a 2x display onto a 1x one at Retina: the window in the top-left
-    /// quarter of the picture). Only the scale is compared here, never the size, which a list read
-    /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
+    /// Every catalog poll (2 s) while a device is connected: refresh menus and follow regular
+    /// windows that moved. A move can invalidate a display crop or change the pixel scale without
+    /// changing the window list. Use live bounds for crop changes because a catalog read before
+    /// a fit can still carry the old frame.
     private func catalogPolled() {
         menusPolled()
         if !switching, !shuttingDown, case .window(let id) = active, catalog.tabSwaps[id] != nil {
@@ -3023,7 +3126,13 @@ package final class StreamCoordinator {
             return
         }
         guard !switching, !shuttingDown, case .window(let id) = active, !(virtualDisplay && stage.isStaged),
-              let w = catalog.window(id: id), capturePixelScale(of: w) != streamPixelScale else { return }
+              let w = catalog.window(id: id) else { return }
+        if displayBoundWindowFrame != nil || waitingForWindowDisplay {
+            let live = Self.liveBounds(of: id) ?? w.frame
+            let cropMoved = displayBoundWindowFrame.map { $0 != live } ?? false
+            let displayReady = waitingForWindowDisplay && lockAllowed.actsOnWindows && catalog.display(containing: live) != nil
+            if !cropMoved, !displayReady, capturePixelScale(of: w) == streamPixelScale { return }
+        } else if capturePixelScale(of: w) == streamPixelScale { return }
         Task { @MainActor in
             guard !self.switching, self.active == .window(id) else { return }
             await self.select(.window(id))

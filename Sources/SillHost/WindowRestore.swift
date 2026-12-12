@@ -329,6 +329,13 @@ enum WindowRestore {
             entries[id] = Entry(record: record, handle: old?.handle ?? handle)
         }
 
+        /// Replace the immediate AX read-back with the frame the window server settled on.
+        mutating func updateFit(_ id: CGWindowID, at frame: CGRect, asked: CGSize, aspectFitTarget: CGSize? = nil) {
+            entries[id]?.record.set = frame
+            entries[id]?.record.asked = asked
+            entries[id]?.record.aspectFitTarget = aspectFitTarget
+        }
+
         /// The windows that stop streaming when `keep` streams next (nil: none streams), taken out
         /// in window ID order, for the coordinator to put back.
         mutating func stopping(keeping keep: CGWindowID?) -> [(id: CGWindowID, entry: Entry)] {

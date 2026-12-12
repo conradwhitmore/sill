@@ -37,7 +37,7 @@ final class WindowSizer {
     /// later), or nil if Accessibility is off, the window cannot be found through AX, it is in full
     /// screen (left alone: nothing written, nothing to record), or the app refused the size; a nudge
     /// made for a refused or unanswered size is put back at once.
-    func resize(window: SCWindow, to size: CGSize) -> Fit? {
+    func resize(window: SCWindow, to size: CGSize, canContinue: () -> Bool, didWrite: (Fit) -> Void) async -> Fit? {
         guard AXIsProcessTrusted() else {
             if !warnedUntrusted {
                 warnedUntrusted = true
@@ -65,10 +65,13 @@ final class WindowSizer {
         case .refused(let code):
             print("Window sizing: AX refused the size (error \(code)).")
             return nil
-        case .fitted(let before, let after, let timedOut):
+        case .fitted(let before, let readBack, let timedOut):
             if timedOut { print("Window sizing: \(windows.name(p)) did not answer the size in time; if it takes it later, it still goes back.") }
-            let first = Fit(placement: p.homed(at: before), after: after, asked: size)
-            guard !timedOut,
+            let home = p.homed(at: before)
+            didWrite(Fit(placement: home, after: readBack, asked: size))
+            let after = await settledFrame(of: p.windowID, before: before, asked: size, canContinue: canContinue) ?? readBack
+            let first = Fit(placement: home, after: after, asked: size)
+            guard canContinue(), !timedOut,
                   after.width > size.width + WindowRestore.tolerance || after.height > size.height + WindowRestore.tolerance,
                   let correction = VirtualDisplaySize.aspectSize(wanted: size, accepted: after.size),
                   !WindowRestore.same(correction, after.size),
@@ -77,10 +80,28 @@ final class WindowSizer {
 
             // An app can clamp one side to its minimum. Grow the other side once to match the
             // client's aspect when that size fits on the window's own display.
-            guard case .fitted(_, let corrected, _) = WindowRestore.fit(p, to: correction, fallback: after, on: &windows)
+            guard case .fitted(_, let readBack, _) = WindowRestore.fit(p, to: correction, fallback: after, on: &windows)
             else { return first }
-            return Fit(placement: first.placement, after: corrected, asked: correction)
+            didWrite(Fit(placement: p.homed(at: after), after: readBack, asked: correction))
+            let corrected = await settledFrame(of: p.windowID, before: after, asked: correction, canContinue: canContinue) ?? readBack
+            return Fit(placement: home, after: corrected, asked: correction)
         }
+    }
+
+    /// AX can read back an animated frame before WindowServer commits it to capture.
+    private func settledFrame(of id: CGWindowID, before: CGRect, asked: CGSize, canContinue: () -> Bool) async -> CGRect? {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var settling = WindowFrameSettling()
+        var last: CGRect?
+        while canContinue(), clock.now - start < .milliseconds(900) {
+            last = Self.liveBounds(of: id)
+            let elapsed = CatalogLook.seconds(clock.now - start)
+            if settling.observe(last, elapsed: elapsed), let last,
+               last != before || WindowRestore.same(last.size, asked) { break }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+        }
+        return last
     }
 
     /// WindowRestore's reads and writes through Accessibility (a fit, a fitted window's way back),
@@ -93,7 +114,7 @@ final class WindowSizer {
         func visibleArea(around r: CGRect) -> CGRect? { WindowSizer.visibleArea(around: r) }
         func setPosition(_ p: Placement, _ origin: CGPoint) -> WindowRestore.Write { WindowSizer.write(WindowSizer.set(p.element, position: origin)) }
         func setSize(_ p: Placement, _ size: CGSize) -> WindowRestore.Write { WindowSizer.write(WindowSizer.set(p.element, size: size)) }
-        func put(_ p: Placement, at frame: CGRect) -> Bool { sizer.restore(p.homed(at: frame)) }
+        func put(_ p: Placement, at frame: CGRect) -> Bool { sizer.restore(p.homed(at: frame), sizeLast: true) }
         func name(_ p: Placement) -> String { WindowRestore.name(app: p.appName, title: p.title) }
     }
 
@@ -285,14 +306,23 @@ final class WindowSizer {
     /// nothing left to restore (window closed, app quit). Never leaves a live window off every
     /// real display: if its original display has gone meanwhile, it is nudged onto the main one.
     @discardableResult
-    func restore(_ p: Placement) -> Bool {
-        var err = move(p, to: p.originalFrame)
+    func restore(_ p: Placement, sizeLast: Bool = false) -> Bool {
+        func apply() -> AXError {
+            if !sizeLast { return move(p, to: p.originalFrame) }
+            // A position write after an animated resize can cancel it while AX still reports
+            // success. Restore the position first for fits that stay on a real display.
+            let position = Self.set(p.element, position: p.originalFrame.origin)
+            let size = Self.set(p.element, size: p.originalFrame.size)
+            return position == .success ? size : position
+        }
+
+        var err = apply()
         if err == .invalidUIElement { return true }   // gone: nothing to restore
         if err == .cannotComplete {
             // Also what a messaging timeout returns, so ask the window server whether the window
             // still exists before treating it as gone; a busy app gets one more try.
             guard Self.liveBounds(of: p.windowID) != nil else { return true }
-            err = move(p, to: p.originalFrame)
+            err = apply()
         }
         if let live = Self.liveBounds(of: p.windowID), !Self.onAnyScreen(live),
            let area = Self.visibleArea(around: CGDisplayBounds(CGMainDisplayID())) {

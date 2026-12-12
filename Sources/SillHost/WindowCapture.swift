@@ -26,10 +26,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `SCStream.updateConfiguration` wedged the stream on macOS 27 (frames stopped, the next
     /// `stopCapture` never returned, and the coordinator's switch flag stayed set for good).
     ///
-    /// `sourceRect`: `--virtual-display` only. The part of a display filter to encode, in points in
-    /// the display's own coordinate system (origin at its top-left, SCStream.h), i.e. exactly the
-    /// staged window's rectangle, so the device gets the window and nothing else. Nil (the default,
-    /// and the whole default path) leaves the configuration exactly as it was.
+    /// `sourceRect`: the window's rectangle for a display-bound filter, in points from the
+    /// display's top-left (SCStream.h).
+    /// `windowSize`: for independent window capture, the window's bounds in points, without
+    /// transient menus or popovers. ScreenCaptureKit can composite them within those bounds.
     ///
     /// `width` and `height` are the caller's: the content's points at the knob held to the display's
     /// own pixel scale (CaptureScale), since ScreenCaptureKit draws a window at its display's scale
@@ -37,9 +37,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// window asked a pixel larger than it is, an odd side rounded up to even, is drawn 1:1 at the
     /// buffer's top-left with one black column or row past it (`CaptureScale.windowPixels`).
     /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
+    /// Returns true if the primary filter is still in use after the startup check.
+    @discardableResult
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
-               scaleWords: String? = nil, alternate: WindowCrop? = nil) async throws {
-        func configuration(crop: CGRect?) -> SCStreamConfiguration {
+               windowSize: CGSize? = nil, scaleWords: String? = nil, alternate: WindowCrop? = nil) async throws -> Bool {
+        func configuration(displayCrop: CGRect? = nil, windowCrop: CGRect? = nil) -> SCStreamConfiguration {
             let config = SCStreamConfiguration()
             config.width = width
             config.height = height
@@ -48,10 +50,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.queueDepth = 5   // headroom: a wedged encoder may keep one buffer forever
             config.showsCursor = showsCursor
             config.colorSpaceName = CGColorSpace.sRGB
-            if let crop {
-                config.sourceRect = crop
-                config.ignoreShadowsDisplay = true                 // the crop is the window's frame; its shadow would be clipped anyway
-                config.backgroundColor = Self.black                  // deterministic black behind the rounded corners
+            if let displayCrop {
+                config.sourceRect = displayCrop
+                config.ignoreShadowsDisplay = true
+                config.backgroundColor = Self.black
+            } else if let windowCrop {
+                // With no crop, a child menu extending past the window makes ScreenCaptureKit
+                // scale the entire composite down. Input still lands in the original window bounds.
+                config.sourceRect = windowCrop
+                config.ignoreShadowsSingleWindow = true
             }
             return config
         }
@@ -60,28 +67,29 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             inspectingStartup = alternate != nil
             sawBlankFrame = false
         }
-        let started = try await begin(filter, configuration(crop: sourceRect))
+        let windowCrop = windowSize.map { CGRect(origin: .zero, size: $0) }
+        let started = try await begin(filter, configuration(displayCrop: sourceRect, windowCrop: windowCrop))
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
         print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
               + crop + (scaleWords.map { ", " + $0 } ?? ""))
-        guard let alternate else { return }
+        guard let alternate else { return true }
         defer { queue.sync { inspectingStartup = false } }
-        // A static window can produce only one complete frame. Inspect what the live stream
-        // actually sent: a screenshot of the same display can look correct while SCStream is black.
+        // Inspect the live stream, which can be black even if a screenshot looks correct.
         for _ in 0..<12 {
-            if !queue.sync(execute: { inspectingStartup }) { return }
+            if !queue.sync(execute: { inspectingStartup }) { return true }
             try await Task.sleep(for: .milliseconds(25))
         }
-        guard self.stream === started, queue.sync(execute: { inspectingStartup && sawBlankFrame }) else { return }
+        guard self.stream === started, queue.sync(execute: { inspectingStartup && sawBlankFrame }) else { return true }
         let windowFilter = SCContentFilter(desktopIndependentWindow: alternate.window)
-        let windowConfig = configuration(crop: alternate.rect)
-        windowConfig.ignoreShadowsSingleWindow = true
+        let windowConfig = configuration(windowCrop: alternate.rect)
+        windowConfig.backgroundColor = Self.black
         guard let sample = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: windowFilter, configuration: windowConfig),
               let pixels = CMSampleBufferGetImageBuffer(sample), Self.looksBlank(pixels) == false,
-              self.stream === started, queue.sync(execute: { inspectingStartup }) else { return }
-        print("Staged display stream is black but window \(alternate.window.windowID) has content; capturing that window on the stage.")
+              self.stream === started, queue.sync(execute: { inspectingStartup }) else { return true }
+        print("Display crop is black but window \(alternate.window.windowID) has content; using independent window capture.")
         await stop()
         _ = try await begin(windowFilter, windowConfig)
+        return false
     }
 
     private func begin(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async throws -> SCStream {
