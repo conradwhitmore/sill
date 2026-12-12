@@ -14,10 +14,10 @@ final class AppModel {
     let loginItem = LoginItemModel()
     /// The update check (GitHub's releases feed): the menu's "Sill 0.4 Is Available…" and Settings ›
     /// General's section. Started once the host has started, or could not.
-    let updates: UpdateChecker
+    let updates: UpdateChecker?
     /// Update Now: the one-click update of the release the check offers (docs/one-click-update-plan.md).
     /// Not available without an update key compiled in (UpdateManifest.releaseKeys).
-    let updater: AppUpdater
+    let updater: AppUpdater?
     /// `--synthetic`: the Desktop streams a test pattern and the host stays off Bonjour, exactly
     /// as with the CLI's flag. No onboarding in this mode.
     let synthetic = CommandLine.arguments.contains("--synthetic")
@@ -79,6 +79,15 @@ final class AppModel {
         let settings = HostSettings()
         self.settings = settings
         permissions = PermissionsModel(settings: settings)
+        presentation = StatusText.present(snapshot: HostStatusSnapshot(),
+                                          permissions: PermissionState(screenRecording: true, accessibility: true),
+                                          startupError: nil, hasCoordinator: false)
+        // PocketSill is updated through its own build and install workflow.
+        guard !ShortcutUnlock.accountLoginOnly else {
+            updates = nil
+            updater = nil
+            return
+        }
         let updates = UpdateChecker(configuration: DebugHooks.updateConfiguration(testPattern: CommandLine.arguments.contains("--synthetic")),
                                     automatic: settings.updateCheck)
         self.updates = updates
@@ -102,9 +111,6 @@ final class AppModel {
         updater.checkerUsesTestValues = { [updates] in
             updates.configuration.testFeed || updates.configuration.running != bundleVersion
         }
-        presentation = StatusText.present(snapshot: HostStatusSnapshot(),
-                                          permissions: PermissionState(screenRecording: true, accessibility: true),
-                                          startupError: nil, hasCoordinator: false)
         // The devices an update would disconnect, each by its connection (two iPads of one name are two
         // devices), named as the menu's card names it. The key is the connection's endpoint (a new
         // connection has a new source port) with its object's identity, which alone can be reused once a
@@ -177,11 +183,11 @@ final class AppModel {
                 // This Sill's host is up: the copy an update replaced (kept until now so it could be put
                 // back) and anything else earlier updates left go. Not when the host could not start: the
                 // copy before may be the way back.
-                updater.afterHostUp()
+                updater?.afterHostUp()
             } catch {
                 startupError = "\(error)"
                 print("Sill couldn’t start: \(error)")
-                updater.hostDidNotStart()
+                updater?.hostDidNotStart()
             }
             // Never before the host is up, and also when it could not start: a newer Sill may be the fix.
             startUpdates()
@@ -192,8 +198,9 @@ final class AppModel {
 
     /// The update check's schedule and the Mac waking (its switch is wired from `init`).
     private func startUpdates() {
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updates.systemDidWake() }
+        guard let updates, let updater else { return }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak updates] _ in
+            MainActor.assumeIsolated { updates?.systemDidWake() }
         }
         updates.start()
         // An offer the last check stored, with the switch on: the rule decides at once (it never repeats an
@@ -426,7 +433,7 @@ final class AppModel {
         holdAppNapOff(devices: snapshot?.devices.count ?? 0, remote: snapshot?.remoteDeviceCount ?? 0,
                       lockWait: snapshot?.privacyLock.pending ?? false)
         // A device restarts the automatic update's quiet wait (it installs only once none has been connected for a while).
-        updater.devicesChanged(snapshot?.devices.count ?? 0)
+        updater?.devicesChanged(snapshot?.devices.count ?? 0)
         scheduleExpiry()
     }
 

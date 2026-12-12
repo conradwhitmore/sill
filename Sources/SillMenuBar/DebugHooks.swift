@@ -242,7 +242,9 @@ enum DebugHooks {
                 print("SillPrintMenuAfter \(printAfter) s:")
                 let text = MenuBuilder.dump(MenuBuilder.entries(for: model), card: model.presentation)
                 for line in text.split(separator: "\n", omittingEmptySubsequences: false) where !line.isEmpty { print("menu: \(line)") }
-                print("Settings › General's update line: \(model.updates.pane.line)")
+                if let updates = model.updates {
+                    print("Settings › General's update line: \(updates.pane.line)")
+                }
                 // The macOS firewall's line as the pane shows it (FirewallRule), with its command.
                 let firewall = model.coordinator?.status.snapshot.firewall
                 if let firewall, let line = FirewallRule.Copy.paneLine(firewall) {

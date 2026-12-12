@@ -48,14 +48,14 @@ struct SettingsPane: View {
                 model.permissions.refresh()
                 model.loginItem.refresh()
                 // Where Sill runs, for Update Now (nothing unless a release is offered and it is available).
-                if tab == .general { model.updater.refresh() }
+                if tab == .general { model.updater?.refresh() }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.permissions.refresh()
             model.loginItem.refresh()
-            if tab == .general { model.updater.refresh() }
+            if tab == .general { model.updater?.refresh() }
             // Back from Terminal with the command run: General's firewall line follows.
             if model.visibleSettingsTab == tab, tab == .general { model.coordinator?.checkFirewall() }
         }
@@ -169,17 +169,17 @@ private struct GeneralPane: View {
                              allow: { model.permissions.allowClipboard() })
             if let preview = previewUpdates {
                 UpdatesSection(pane: preview, automatic: .constant(true))
-            } else {
-                UpdatesSection(pane: model.updates.pane, install: model.updater.pane, installAvailable: model.updater.available,
-                               automatic: $settings.updateCheck, autoSwitch: model.updater.automaticSwitch,
-                               autoUpdate: Binding(get: { model.updater.memory.on }, set: { model.updater.setAutomaticUpdate($0) }),
-                               nightlySwitch: model.updater.nightlySwitch,
-                               nightly: Binding(get: { model.updater.memory.nightly }, set: { model.updater.setNightly($0) }),
-                               actions: UpdatesSection.Actions(checkNow: { model.updates.checkNow() },
+            } else if let updates = model.updates, let updater = model.updater {
+                UpdatesSection(pane: updates.pane, install: updater.pane, installAvailable: updater.available,
+                               automatic: $settings.updateCheck, autoSwitch: updater.automaticSwitch,
+                               autoUpdate: Binding(get: { updater.memory.on }, set: { updater.setAutomaticUpdate($0) }),
+                               nightlySwitch: updater.nightlySwitch,
+                               nightly: Binding(get: { updater.memory.nightly }, set: { updater.setNightly($0) }),
+                               actions: UpdatesSection.Actions(checkNow: { updates.checkNow() },
                                                                openRelease: { NSWorkspace.shared.open($0) },
-                                                               updateNow: { model.updater.updateNow() },
-                                                               confirm: { model.updater.confirm() },
-                                                               cancel: { model.updater.cancelUpdate() }))
+                                                               updateNow: { updater.updateNow() },
+                                                               confirm: { updater.confirm() },
+                                                               cancel: { updater.cancelUpdate() }))
             }
             Section {
                 HStack {

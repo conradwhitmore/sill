@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // which quits once this one has finished launching (docs/one-click-update-plan.md T20). Nothing
         // starts until it has (no status item, no host, no keychain), and this one quits if it hasn't
         // within 30 s. Every later Sill keeps this wait: the version updating to it counts on it.
-        if AppUpdater.waitForOtherSill(then: { [weak self] in self?.finishLaunching() }) { return }
+        if model.updater != nil, AppUpdater.waitForOtherSill(then: { [weak self] in self?.finishLaunching() }) { return }
         finishLaunching()
     }
 
@@ -96,14 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.coordinator?.quitBegins()
         // An update's install step under way (under a second): the quit waits for it, so it never leaves a
         // half-done step behind (review 3, F5), at most 10 s, on a run-loop Timer.
-        if model.updater.installing {
+        if let updater = model.updater, updater.installing {
             print("Quit: waiting for the update’s install step to finish.")
             // The new copy is then left in place, unstarted: a quit is no restart (the second security pass's N9).
-            model.updater.quitRequested()
+            updater.quitRequested()
             let deadline = Date().addingTimeInterval(10)
             let poll = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
                 MainActor.assumeIsolated {
-                    guard let self, !self.model.updater.installing || Date() >= deadline else { return }
+                    guard let self, self.model.updater?.installing != true || Date() >= deadline else { return }
                     timer.invalidate()
                     if self.quit() == .terminateNow { NSApp.reply(toApplicationShouldTerminate: true) }
                 }
@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The quit itself, once no install step runs: the update's word to its watcher (a quit asked for is no
     /// failure of the new version), then the streamed window home and the virtual display gone.
     private func quit() -> NSApplication.TerminateReply {
-        model.updater.willQuit()
+        model.updater?.willQuit()
         let coordinator = model.coordinator
         guard let c = coordinator, c.stagedWindowIsFullScreen else {
             HostShutdown.releaseForQuit(coordinator: coordinator)

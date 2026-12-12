@@ -186,10 +186,12 @@ enum MenuBuilder {
         let permissions = PermissionState(screenRecording: model.permissions.screenRecording,
                                           accessibility: model.permissions.accessibility)
         // Update Now's own choice where it has one (a nightly), else the check's.
-        let update = (model.updater.offered ?? model.updates.offer).flatMap { offer in model.updates.runningVersion.map { (offer: offer, running: $0) } }
-        if update != nil { model.updater.refresh() }
+        let update = (model.updater?.offered ?? model.updates?.offer).flatMap { offer in
+            model.updates?.runningVersion.map { (offer: offer, running: $0) }
+        }
+        if update != nil { model.updater?.refresh() }
         return entries(presentation: model.presentation, config: model.settings.config, login: login, permissions: permissions,
-                       update: update, install: model.updater.menu)
+                       update: update, install: model.updater?.menu ?? .none)
     }
 
     /// The menu as text, for the previews: "✓" checked, "⚠" attention, "(off)" disabled.
