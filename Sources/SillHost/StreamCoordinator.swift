@@ -1238,7 +1238,9 @@ package final class StreamCoordinator {
                   arrived == .screenLocked, lockReading == .screenLocked,
                   !shuttingDown, !synthetic, connections[sender] != nil,
                   routes[sender] == .accountLogin || (target.requirePairing && sessionPaired(sender)) else { return }
-            shortcutUnlock.request() { [weak self] failure in
+            shortcutUnlock.request(onSucceeded: {
+                SessionLock.shared.lookNow(cause: "shortcut unlock")
+            }) { [weak self] failure in
                 guard let self, self.connections[sender] != nil else { return }
                 let reply = ShortcutUnlockFailure(request: request, reason: failure)
                 self.server.send(StreamMessage(kind: .shortcutUnlock, timestamp: Date().timeIntervalSince1970,
@@ -1576,6 +1578,7 @@ package final class StreamCoordinator {
         // A lock Sill asked for (Lock this Mac when the last device leaves) is confirmed by the reading's change.
         privacy.readingChanged()
         let now = lockReading
+        if now == .unlocked { shortcutUnlock.didUnlock() }
         guard lockGate.established else { return }
         let was = lockActedOn, wasView = lockActedView
         let view = lockGate.offConsoleView

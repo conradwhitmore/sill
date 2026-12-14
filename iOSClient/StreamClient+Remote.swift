@@ -926,11 +926,13 @@ extension StreamClient {
                 shortcutError = "快捷链接需要有效的 App 名称。"
                 return
             }
+            let samePending = shortcutID != nil && destination == target
             if MacLoginProfile.accountMode {
                 destination = target
                 UserDefaults.standard.set(url.absoluteString, forKey: "PocketSill.lastAppURL")
                 if !connected { startMacLogin(); return }
             }
+            if samePending { return }
             beginAppShortcut(target)
             return
         }
