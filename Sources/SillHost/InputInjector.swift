@@ -293,11 +293,24 @@ final class InputInjector {
     /// Inside a gesture the delta is stamped with the phase the Mac expects from a trackpad (see
     /// `ScrollState`); outside one it goes out exactly as before, a bare pixel wheel event.
     private func scroll(at location: CGPoint, dx: Double, dy: Double) {
+        guard dx.isFinite, dy.isFinite else { return }
+        switch scrollState {
+        case .idle:
+            emitScroll(at: location, dx: dx, dy: dy)
+        case .gesture:
+            guard let filtered = scrollAxisLock.filterGesture(dx: dx, dy: dy) else { return }
+            emitScroll(at: location, dx: filtered.dx, dy: filtered.dy)
+        case .momentum:
+            let filtered = scrollAxisLock.filterMomentum(dx: dx, dy: dy)
+            emitScroll(at: location, dx: filtered.dx, dy: filtered.dy)
+        }
+    }
+
+    private func emitScroll(at location: CGPoint, dx: Double, dy: Double) {
         // The wheel fields are whole points. Carry the rounding remainder into the next event, or
         // a slow drag (and the end of every momentum tail) made of sub-point steps scrolls nothing.
         // Int(Double) traps on NaN, infinity and anything past Int's range, so a malformed delta
         // from the wire is dropped and a huge one clamped before converting.
-        guard dx.isFinite, dy.isFinite else { return }
         let limit = Double(Int32.max)
         let exact = CGPoint(x: dx + scrollRemainder.x, y: dy + scrollRemainder.y)
         let wheel1 = min(max(exact.y.rounded(), -limit), limit)
@@ -348,6 +361,7 @@ final class InputInjector {
     }
 
     private var scrollState = ScrollState.idle
+    private var scrollAxisLock = ScrollAxisLock()
     private var scrollRemainder = CGPoint.zero
     /// Where the last scroll event went, for the closing event the watchdog posts.
     private var lastScrollLocation = CGPoint.zero
@@ -367,7 +381,13 @@ final class InputInjector {
             closeScroll(at: location)   // defensive: anything still open ends first
             scrollState = .gesture(begun: false)
             scrollRemainder = .zero
+            scrollAxisLock.beginGesture()
         case .ended:
+            if case .gesture = scrollState, let flushed = scrollAxisLock.endGesture() {
+                emitScroll(at: location, dx: flushed.dx, dy: flushed.dy)
+            } else {
+                _ = scrollAxisLock.endGesture()
+            }
             if case .gesture(begun: true) = scrollState {
                 postScroll(at: location, wheel1: 0, wheel2: 0, phase: .ended, momentum: nil)
             }
@@ -375,11 +395,13 @@ final class InputInjector {
         case .momentumBegan:
             closeScroll(at: location)
             scrollState = .momentum(begun: false)
+            scrollAxisLock.beginMomentum()
         case .momentumEnded:
             if case .momentum(begun: true) = scrollState {
                 postScroll(at: location, wheel1: 0, wheel2: 0, phase: nil, momentum: .end)
             }
             scrollState = .idle
+            scrollAxisLock.reset()
         }
         lastScrollLocation = location
         rearmScrollWatchdog()
@@ -421,8 +443,12 @@ final class InputInjector {
         let state = scrollState
         closeScroll(at: lastScrollLocation)
         switch state {
-        case .gesture: scrollState = .gesture(begun: false)
-        case .momentum: scrollState = .momentum(begun: false)
+        case .gesture:
+            scrollState = .gesture(begun: false)
+            scrollAxisLock.beginGesture()
+        case .momentum:
+            scrollState = .momentum(begun: false)
+            scrollAxisLock.reset()
         case .idle: break
         }
         Stats.shared.bump("in.scrollTimeout")
